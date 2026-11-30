@@ -5881,7 +5881,9 @@ function IndicadoresSolicitacao({info,onAbrir}) {
     h('div',{style:{fontSize:10,color:'var(--text-muted)',marginTop:3}},legenda));
   return h('div',{style:{display:'flex',gap:12,flexWrap:'wrap',padding:12,border:'1px solid var(--border)',borderRadius:8,margin:'10px 0'}},
     kpi('Consumo líquido/mês',fmtMoeda(rs)+' · '+(kg===null?'Kg indisponível':fmtNum(kg)+' kg'),'Venda − bonificação / '+meses+' meses'),
-    kpi('Preço kg francês',info.preco_kg_frances==null?'Não cadastrado':fmtMoeda(info.preco_kg_frances),'Última ficha'),
+    kpi('Preço kg francês',info.preco_kg_frances==null?'Não cadastrado':fmtMoeda(info.preco_kg_frances),
+      info.preco_kg_frances==null?'Sem tabela de preço e sem venda de francês nas NF'
+        :({tabela:'Tabela de preço do cliente',nf_10000122:'Média das NF de venda (SKU 10000122)',nf_outros:'Média das NF de venda (outros SKUs de francês)'})[info.preco_kg_frances_origem]||'Tabela de preço ou NF de venda'),
     h('div',{style:{flex:'1 1 180px'}},
       h('div',{style:{fontSize:11,color:'var(--text-muted)'}},'Bonificado total no período'),
       h('div',{style:{fontWeight:700,fontSize:14,marginTop:3}},fmtMoeda(info.total_bonificado_rs||0)),
