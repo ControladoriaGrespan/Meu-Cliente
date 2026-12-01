@@ -563,9 +563,9 @@ const ROLE_LABELS = {
   analise_credito: 'Análise de Crédito', financeiro: 'Financeiro',
   manutencao: 'Manutenção', motorista_manutencao: 'Motorista (Manutenção)', adm_vendas: 'Adm. de Vendas',
   gestao_adm_vendas: 'Gestão de Adm. de Vendas', tecnico: 'Técnico de Manutenção', coordenador_tec_panificacao: 'Coordenador Tec Panificação', supervisor_tec_panificacao: 'Supervisor Tec Panificação', lider_tec_panificacao: 'Líder Tec Panificação', tec_panificacao: 'Tec Panificação',
-  diretoria: 'Diretoria', admin: 'Administrador'
+  logistica: 'Logística', diretoria: 'Diretoria', admin: 'Administrador'
 };
-const PAPEIS = ['vendedor','supervisor','coordenador','analise_credito','financeiro','manutencao','motorista_manutencao','adm_vendas','gestao_adm_vendas','tecnico','coordenador_tec_panificacao','supervisor_tec_panificacao','lider_tec_panificacao','tec_panificacao','diretoria','admin'];
+const PAPEIS = ['vendedor','supervisor','coordenador','analise_credito','financeiro','manutencao','motorista_manutencao','adm_vendas','gestao_adm_vendas','tecnico','coordenador_tec_panificacao','supervisor_tec_panificacao','lider_tec_panificacao','tec_panificacao','logistica','diretoria','admin'];
 const ETAPAS = [
   { key: 'supervisor', label: 'Supervisor', ordem: 1 },
   { key: 'coordenador', label: 'Coordenador', ordem: 2 },
@@ -668,7 +668,8 @@ function menuForModulo(modulo, papel, papelReal=papel) {
     {id:'dashboard',label:'Dashboard',icon:'◳'},
     {id:'pedidos',label:'Pedidos',icon:'▤'},{id:'rotas',label:'Rotas',icon:'⚙'},
     {id:'clientes',label:'Clientes',icon:'☺'},{id:'solicitacoes',label:'Solicitações',icon:'⚒'},
-    {id:'pendencias',label:'Pendências',icon:'⚑'},{id:'fichas',label:'Fichas',icon:'≡'}];
+    {id:'pendencias',label:'Pendências',icon:'⚑'},{id:'fichas',label:'Fichas',icon:'≡'},
+    ...(papel==='gestao_adm_vendas'?[{id:'usuarios_gestao',label:'Usuários',icon:'⚙'}]:[])];
   if(modulo==='financeiro') return [{id:'pendencias',label:'Pendências',icon:'⚑'},{id:'analise_viabilidade',label:'Análise de Viabilidade',icon:'▥'},{id:'fichas',label:'Fichas',icon:'≡'}];
   if(modulo==='manutencao') return [{id:'pendencias',label:'Pendências',icon:'⚑'},{id:'entregas_equipamentos',label:'Entregas e Rotas',icon:'⌖'},{id:'cadastro_caminhoes',label:'Cadastro',icon:'▤'}];
   if(modulo==='administracao') return [
@@ -7427,8 +7428,10 @@ function PaginaRelatoriosVisitas({profile,visao}){
       h('button',{className:'btn btn-primary',disabled:carregando,onClick:exportar},carregando?'Gerando...':'Exportar Excel (.xlsx)')));
 }
 
-function PaginaAdmin({ profile }) {
+function PaginaAdmin({ profile, somenteCriar }) {
   const toast = useToast();
+  // Gestão de Adm. de Vendas: só cria usuários (nunca Administrador nem Motorista, que depende da frota).
+  const papeisCriacao = somenteCriar ? PAPEIS.filter(p=>!['admin','motorista_manutencao'].includes(p)) : PAPEIS;
   const [caminhoes,setCaminhoes]=useState([]);
   const [erroCaminhoes,setErroCaminhoes]=useState('');
   const [usuarios, setUsuarios] = useState(null);
@@ -7540,6 +7543,7 @@ function PaginaAdmin({ profile }) {
   }
 
   async function criarUsuario() {
+    if (!papeisCriacao.includes(novo.papel)) return toast('Este papel só pode ser criado pelo Administrador.', 'error');
     if (!novo.nome.trim() || !novo.email.trim() || !novo.senha) return toast('Nome, e-mail e senha são obrigatórios.', 'error');
     if (novo.senha.length < 6) return toast('A senha precisa ter ao menos 6 caracteres.', 'error');
     if(novo.papel==='motorista_manutencao'){
@@ -7594,7 +7598,7 @@ function PaginaAdmin({ profile }) {
         h(Campo, { label: 'Código do vendedor' }, h(Input, { value: novo.codigo_vendedor, placeholder: 'Ex.: 0012', onChange: e => setNovo({ ...novo, codigo_vendedor: e.target.value }) })),
         h(Campo, { label: 'Papel', obrigatorio: true },
           h('select', { className: 'form-select', value: novo.papel, onChange: e => setNovo({ ...novo, papel: e.target.value, supervisor_id:'', coordenador_id:'', caminhao_equipamentos_id:'' }) },
-            PAPEIS.map(p => h('option', { key: p, value: p }, ROLE_LABELS[p])))),
+            papeisCriacao.map(p => h('option', { key: p, value: p }, ROLE_LABELS[p])))),
         novo.papel==='motorista_manutencao'&&h(Campo,{label:'Placa do veículo',obrigatorio:true},
           selecionarPlaca(caminhoes,novo.caminhao_equipamentos_id,id=>setNovo({...novo,caminhao_equipamentos_id:id}))),
         ['vendedor','lider_tec_panificacao','tec_panificacao'].includes(novo.papel) && h(Campo, { label: novo.papel==='tec_panificacao'?'Líder Tec Panificação':novo.papel==='lider_tec_panificacao'?'Supervisor Tec Panificação':'Supervisor responsável' },
@@ -7611,7 +7615,7 @@ function PaginaAdmin({ profile }) {
         h('div', { className: 'page-title' }, 'Gestão de Usuários'),
         h('div', { className: 'page-sub' }, usuariosFiltrados.length + ' de ' + usuarios.length + ' usuário(s) · hierarquia comercial e técnica')),
       h('div',{style:{display:'flex',gap:8}},
-        h('button', { className:'btn btn-secondary', onClick:()=>window.dispatchEvent(new CustomEvent('abrir-config-modulos')) }, 'Módulos e Carteiras'),
+        !somenteCriar && h('button', { className:'btn btn-secondary', onClick:()=>window.dispatchEvent(new CustomEvent('abrir-config-modulos')) }, 'Módulos e Carteiras'),
         h('button', { className: 'btn btn-primary', onClick: () => setModalNovo(true) }, '+ Novo usuário'))),
 
     h('div',{className:'card',style:{marginBottom:12}},
@@ -7634,6 +7638,16 @@ function PaginaAdmin({ profile }) {
         onClick:()=>{setFPapel('');setFSupervisor('');setFCoordenador('');}
       },'Limpar filtros')),
 
+    somenteCriar ? h('div', { className: 'card', style: { padding: 0 } },
+      h('div', { className: 'table-wrap' },
+        h('table', null,
+          h('thead', null, h('tr', null, ['Nome','E-mail','Papel','Superior imediato','Ativo'].map(c => h('th', { key: c }, c)))),
+          h('tbody', null, usuariosFiltrados.map(u => h('tr', { key: u.id },
+            h('td', { className: 'strong' }, u.nome),
+            h('td', null, u.email || '—'),
+            h('td', null, ROLE_LABELS[u.papel] || u.papel),
+            h('td', null, (usuarios.find(x => x.id === u.supervisor_id) || usuarios.find(x => x.id === u.coordenador_id) || {}).nome || '—'),
+            h('td', null, u.ativo === false ? 'Não' : 'Sim'))))))) :
     h('div', { className: 'card', style: { padding: 0 } },
       h('div', { className: 'table-wrap' },
         h('table', null,
@@ -10710,7 +10724,10 @@ function PaginaLogisticaFichas({profile}){
     if(b.error)toast('Rotas: '+b.error.message,'error');
     if(c.error)toast('Vínculos: '+c.error.message,'error');
     const ids=[...new Set((a.data||[]).map(i=>i.ficha_id).filter(Boolean))];
-    if(ids.length){const ff=await sb.from('fichas_clientes').select('id,consumo_previsto').in('id',ids);
+    if(ids.length){
+      let ff=await sb.rpc('mc_logistica_consumo_fichas');
+      if(ff.error){ff=await sb.from('fichas_clientes').select('id,consumo_previsto').in('id',ids);}
+      else ff={data:(ff.data||[]).map(i=>({id:i.ficha_id,consumo_previsto:i.consumo_previsto})),error:null};
       if(ff.error)toast('Previsão da ficha: '+ff.error.message,'error');
       setFichas(Object.fromEntries((ff.data||[]).map(i=>[i.id,i])));
     }else setFichas({});
@@ -13511,6 +13528,7 @@ function App() {
   else if (paginaAtual === 'importacao') conteudo = h(PaginaImportacao, { profile });
   else if (paginaAtual === 'config_modulos') conteudo = h(PaginaConfiguracaoModulos,{onUsuarios:()=>setPagina('administracao')});
   else if (paginaAtual === 'administracao') conteudo = h(PaginaAdmin, { profile });
+  else if (paginaAtual === 'usuarios_gestao') conteudo = h(PaginaAdmin, { profile, somenteCriar: true });
     else if (paginaAtual === 'auditoria_acessos') conteudo = h(PaginaAuditoriaAcessos,{profile});
     else if (paginaAtual === 'gestao_carteiras') conteudo = h(PaginaGestaoCarteiras,{profile});
 
