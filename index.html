@@ -5373,11 +5373,35 @@ function PaginaClientes({ profile, modulo }) {
   const mascaraDocCliente=v=>{const d=String(v||'').replace(/\D/g,'').slice(0,14);
     if(d.length<=11)return d.replace(/^(\d{3})(\d)/,'$1.$2').replace(/^(\d{3})\.(\d{3})(\d)/,'$1.$2.$3').replace(/\.(\d{3})(\d{1,2})$/,'.$1-$2');
     return mascaraCnpj(d);};
-  async function abrirNovoCliente(){
-    setNovoCliente({...NOVO_CLIENTE_VAZIO});
+  async function carregarVendedoresCadastro(){
     const {data,error}=await sb.from('usuarios').select('id,nome,papel,codigo_vendedor,ativo').in('papel',['vendedor','supervisor','coordenador']).order('nome');
     if(error)return toast('Não foi possível listar os vendedores: '+error.message,'error');
     setVendedoresCadastro((data||[]).filter(u=>u.ativo!==false));
+  }
+  async function abrirNovoCliente(){
+    setNovoCliente({...NOVO_CLIENTE_VAZIO});
+    carregarVendedoresCadastro();
+  }
+  // Troca do vendedor de um cliente — Administrador e Gestão de Adm. de Vendas. Fica no histórico de carteiras.
+  const podeTrocarVendedor = ['admin','gestao_adm_vendas'].includes(profile.papel);
+  const [trocaVendedor,setTrocaVendedor]=useState(null); // { c, vendedor_id, motivo, salvando }
+  function abrirTrocaVendedor(c){
+    setTrocaVendedor({c,vendedor_id:'',motivo:'',salvando:false});
+    carregarVendedoresCadastro();
+  }
+  async function confirmarTrocaVendedor(){
+    const t=trocaVendedor;if(!t||t.salvando)return;
+    if(!t.vendedor_id)return toast('Selecione o novo vendedor.','error');
+    if(t.vendedor_id===t.c.vendedor_id)return toast('O cliente já está com este vendedor.','error');
+    setTrocaVendedor({...t,salvando:true});
+    const {error}=await sb.rpc('mc_alterar_vendedor_cliente',{p_cliente_id:t.c.id,p_vendedor_novo_id:t.vendedor_id,p_motivo:String(t.motivo||'').trim()||null});
+    if(error){
+      setTrocaVendedor({...t,salvando:false});
+      return toast(/mc_alterar_vendedor_cliente|schema cache/i.test(error.message)
+        ?'Troca de vendedor ainda não instalada no banco (migração 20261201_alterar_vendedor_cliente).':'Vendedor não alterado: '+error.message,'error');
+    }
+    toast('Vendedor do cliente alterado.','success');
+    setTrocaVendedor(null);carregar();
   }
   async function consultarCepNovoCliente(cep){
     const limpo=String(cep||'').replace(/\D/g,'');if(limpo.length!==8)return;
@@ -5501,6 +5525,19 @@ function PaginaClientes({ profile, modulo }) {
         onChange: e => { setPaginaClientes(0); setBusca(e.target.value); }
       }))),
 
+    trocaVendedor&&h(Modal,{titulo:'Alterar vendedor do cliente',
+      sub:[trocaVendedor.c.codigo_totvs,trocaVendedor.c.razao_social].filter(Boolean).join(' — '),
+      onClose:()=>!trocaVendedor.salvando&&setTrocaVendedor(null),
+      acoes:h(React.Fragment,null,
+        h('button',{className:'btn btn-secondary',disabled:trocaVendedor.salvando,onClick:()=>setTrocaVendedor(null)},'Cancelar'),
+        h('button',{className:'btn btn-primary',disabled:trocaVendedor.salvando||!trocaVendedor.vendedor_id,onClick:confirmarTrocaVendedor},trocaVendedor.salvando?'Salvando...':'Alterar vendedor'))},
+      h('div',{style:{display:'grid',gap:12}},
+        h('div',{className:'page-sub'},'Vendedor atual: '+((trocaVendedor.c.usuarios&&trocaVendedor.c.usuarios.nome)||'sem vendedor')),
+        h(Campo,{label:'Novo vendedor',obrigatorio:true},h('select',{className:'form-select',value:trocaVendedor.vendedor_id,onChange:e=>setTrocaVendedor(t=>t?({...t,vendedor_id:e.target.value}):t)},
+          h('option',{value:''},'Selecione...'),
+          vendedoresCadastro.filter(u=>u.id!==trocaVendedor.c.vendedor_id).map(u=>h('option',{key:u.id,value:u.id},u.nome+(u.codigo_vendedor?' ('+u.codigo_vendedor+')':'')+(u.papel!=='vendedor'?' · '+u.papel:''))))),
+        h(Campo,{label:'Motivo (opcional)'},h('input',{className:'form-input',maxLength:500,value:trocaVendedor.motivo,onChange:e=>setTrocaVendedor(t=>t?({...t,motivo:e.target.value}):t)})),
+        h('div',{className:'page-sub'},'A troca vale na hora e fica registrada no histórico de carteiras. Fichas, solicitações e pedidos já lançados continuam com o vendedor que os criou.'))),
     novoCliente&&h(Modal,{titulo:'Cadastrar cliente',sub:'Cadastro direto pelo Administrador · não passa por ficha nem por aprovação',largo:true,
       onClose:()=>!salvandoNovoCliente&&setNovoCliente(null),
       acoes:h(React.Fragment,null,
@@ -5636,6 +5673,7 @@ function PaginaClientes({ profile, modulo }) {
                           onClick: () => salvarTotvs(c)
                         }, 'Salvar código'),
                         podeEditar && h('button',{className:'btn btn-secondary btn-sm',onClick:()=>setFiscalCliente({...c})},'Configurar fiscal'),
+                        podeTrocarVendedor && h('button',{className:'btn btn-secondary btn-sm',onClick:()=>abrirTrocaVendedor(c)},'Alterar vendedor'),
                         podeEditarAcordo && h('button', {
                           className: 'btn btn-secondary btn-sm',
                           disabled: !(c.id in editandoAcordo),
