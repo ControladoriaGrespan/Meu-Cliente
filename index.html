@@ -1165,6 +1165,55 @@ function Stepper({ aprovacoes }) {
 }
 
 // =====================================================================
+// FOTOS DE ATENDIMENTO: leitura e conversão de HEIC/HEIF para JPEG
+// =====================================================================
+let vtHeicCarregando=null;
+function vtCarregarHeic2any(){
+  if(window.heic2any)return Promise.resolve(window.heic2any);
+  if(!vtHeicCarregando)vtHeicCarregando=new Promise((resolve,reject)=>{
+    const sc=document.createElement('script');
+    sc.src='https://cdnjs.cloudflare.com/ajax/libs/heic2any/0.0.4/heic2any.min.js';
+    sc.integrity='sha384-OTofQ0MEeiSgh62havBcemCIK0gqj809wX6UA0uPISNMRnR6NZyCdGzX3SbLrgwL';
+    sc.crossOrigin='anonymous';
+    sc.onload=()=>window.heic2any?resolve(window.heic2any):reject(Error('conversor indisponível'));
+    sc.onerror=()=>{vtHeicCarregando=null;reject(Error('sem conexão para carregar o conversor'));};
+    document.head.appendChild(sc);
+  });
+  return vtHeicCarregando;
+}
+function vtLerComoDataUrl(blob){
+  return new Promise((resolve,reject)=>{const r=new FileReader();r.onload=()=>resolve(r.result);r.onerror=()=>reject(Error('Falha ao ler imagem.'));r.readAsDataURL(blob);});
+}
+async function vtImagemAbre(dados){
+  const im=new Image();im.src=dados;
+  try{await im.decode();return im.naturalWidth>0;}catch(_){return false;}
+}
+async function vtFotoParaAnexo(file){
+  const nome=String(file.name||'foto');
+  const heic=/heic|heif/i.test(file.type||'')||/\.(heic|heif)$/i.test(nome);
+  if(!heic&&!String(file.type||'').startsWith('image/'))throw Error('Selecione somente imagens ('+nome+').');
+  if(file.size>12*1024*1024)throw Error('A foto '+nome+' é grande demais (máximo de 12 MB).');
+  if(!heic){
+    const dados=await vtLerComoDataUrl(file);
+    if(await vtImagemAbre(dados))return {nome,dados};
+  }else{
+    // Safari abre HEIC direto; nos demais navegadores cai na conversão.
+    const direto=await vtLerComoDataUrl(file);
+    if(await vtImagemAbre(direto))return {nome,dados:direto};
+  }
+  try{
+    const conversor=await vtCarregarHeic2any();
+    let saida=await conversor({blob:file,toType:'image/jpeg',quality:0.85});
+    if(Array.isArray(saida))saida=saida[0];
+    const dados=await vtLerComoDataUrl(saida);
+    if(!(await vtImagemAbre(dados)))throw Error('conversão inválida');
+    return {nome:nome.replace(/\.(heic|heif)$/i,'')+'.jpg',dados};
+  }catch(err){
+    throw Error('Não foi possível abrir a foto '+nome+(/conexão/.test(String(err&&err.message))?' (sem conexão para converter o formato HEIC).':'. Tire a foto novamente ou envie em JPG.'));
+  }
+}
+
+// =====================================================================
 // LOGIN
 // =====================================================================
 function Login({ onLogged }) {
@@ -9200,7 +9249,21 @@ function PaginaVisitasTecnicas({ profile, visao }) {
   const iniciarAssinatura=e=>{const c=assinaturaCanvas.current;if(!c)return;c.setPointerCapture(e.pointerId);const p=posicaoAssinatura(e),ctx=c.getContext('2d');ctx.beginPath();ctx.moveTo(p.x,p.y);ctx.lineWidth=2.5;ctx.lineCap='round';ctx.strokeStyle='#1c2733';assinaturaDesenhando.current=true;};
   const moverAssinatura=e=>{if(!assinaturaDesenhando.current)return;const c=assinaturaCanvas.current,p=posicaoAssinatura(e),ctx=c.getContext('2d');ctx.lineTo(p.x,p.y);ctx.stroke();assinaturaMarcada.current=true;setAssinaturaValida(true);};
   const terminarAssinatura=()=>{assinaturaDesenhando.current=false;};
-  const adicionarFotos=async e=>{const fs=Array.from(e.target.files||[]);if(fotosFechamento.length+fs.length>8)return toast('Máximo de 8 fotos por relatório.','error');const imgs=await Promise.all(fs.map(file=>new Promise((resolve,reject)=>{if(!file.type.startsWith('image/'))return reject(Error('Selecione somente imagens.'));if(file.size>6*1024*1024)return reject(Error('Cada foto deve ter até 6 MB.'));const reader=new FileReader();reader.onload=()=>resolve({nome:file.name,dados:reader.result});reader.onerror=()=>reject(Error('Falha ao ler imagem.'));reader.readAsDataURL(file);}))).catch(err=>{toast(err.message,'error');return [];});setFotosFechamento(x=>[...x,...imgs]);};
+  // Fotos HEIC/HEIF (padrão de iPhone e de alguns Android) não abrem no navegador:
+  // são convertidas para JPEG no momento da seleção. Foto que não abrir é avisada na hora.
+  const adicionarFotos=async e=>{
+    const entrada=e.target;const fs=Array.from(entrada.files||[]);
+    if(!fs.length)return;
+    if(fotosFechamento.length+fs.length>8){entrada.value='';return toast('Máximo de 8 fotos por relatório.','error');}
+    const imgs=[];const falhas=[];
+    for(const file of fs){
+      try{imgs.push(await vtFotoParaAnexo(file));}
+      catch(err){falhas.push(err.message||('Não foi possível abrir a foto '+file.name+'.'));}
+    }
+    entrada.value='';
+    if(imgs.length)setFotosFechamento(x=>[...x,...imgs]);
+    if(falhas.length)toast(falhas.join(' '),'error');
+  };
   const [margem,setMargem]=useState(30);
   const [duracao,setDuracao]=useState(120);
   const [repetirVisitas,setRepetirVisitas]=useState(false);
