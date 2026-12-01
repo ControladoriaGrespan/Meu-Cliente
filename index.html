@@ -13229,9 +13229,24 @@ function PaginaImportacao({ profile }) {
     if(rows.some(r=>!String(r.cod_tabela||'').trim()||!String(r.codigo_produto||'').trim()||String(r.preco_unitario??'').trim()===''))
       return toast('DA1: cod_tabela, codigo_produto e preco_unitario são obrigatórios.','error');
     const norm=v=>String(v??'').trim().replace(/^0+(?=\d)/,'');
-    const vistos=new Set(),duplicados=[];
-    rows.forEach((r,i)=>{const chave=norm(r.cod_tabela)+'|'+norm(r.codigo_produto);if(vistos.has(chave))duplicados.push(i+2);vistos.add(chave);});
-    if(duplicados.length)return toast('DA1: par tabela/produto duplicado nas linhas '+duplicados.slice(0,8).join(', ')+'. Revise os preços.','error');
+    // Linha repetida (mesma tabela e mesmo produto) com o MESMO preço é apenas ignorada.
+    // Só bloqueia quando a repetição traz preços diferentes: aí não dá para saber qual vale.
+    const precoNum=v=>Number(String(v??'').trim().replace(/\s/g,'').replace(',','.'));
+    const vistos=new Map(),conflitos=[];let repetidasIguais=0;
+    const linhasOriginais=rows.length;
+    rows=rows.filter((r,i)=>{
+      const chave=norm(r.cod_tabela)+'|'+norm(r.codigo_produto);
+      if(!vistos.has(chave)){vistos.set(chave,{linha:i+2,preco:precoNum(r.preco_unitario)});return true;}
+      const primeiro=vistos.get(chave),atual=precoNum(r.preco_unitario);
+      if(Number.isFinite(atual)&&Number.isFinite(primeiro.preco)&&Math.round(atual*10000)===Math.round(primeiro.preco*10000)){repetidasIguais++;return false;}
+      conflitos.push('tabela '+norm(r.cod_tabela)+' / produto '+norm(r.codigo_produto)+': linha '+primeiro.linha+' = '+r0(primeiro.preco)+' e linha '+(i+2)+' = '+r0(atual));
+      return false;
+    });
+    function r0(v){return Number.isFinite(v)?String(v).replace('.',','):'inválido';}
+    if(conflitos.length){
+      setResultado('DA1 não importada: '+conflitos.length+' produto(s) aparecem mais de uma vez na mesma tabela com PREÇOS DIFERENTES. Deixe só a linha correta no arquivo e importe de novo.\n'+conflitos.slice(0,40).join('\n')+(conflitos.length>40?'\n... e mais '+(conflitos.length-40):''));
+      return toast('DA1: '+conflitos.length+' produto(s) repetidos com preços diferentes. Veja a lista abaixo do botão e corrija o arquivo.','error');
+    }
     setImportando(true);iniciarProgresso(rows.length,'Conciliando DA1 com produtos...');
     try{
       const [rp,rt]=await Promise.all([
@@ -13261,7 +13276,8 @@ function PaginaImportacao({ profile }) {
         salvos+=lote.length;atualizarProgresso(salvos,rows.length,'Importando preços DA1 em lotes...');
       }
       finalizarProgresso(rows.length);
-      setResultado('✓ '+salvos+' preço(s) DA1 conciliados · '+ignorados.length+' linha(s) ignorada(s) por produto não cadastrado/ambíguo ou preço inválido.'+
+      setResultado('✓ '+salvos+' preço(s) DA1 gravados (atualiza os que já existiam e cria os novos) · '+ignorados.length+' linha(s) ignorada(s) por produto não cadastrado/ambíguo ou preço inválido.'+
+        (repetidasIguais?'\n'+repetidasIguais+' linha(s) repetida(s) com o mesmo preço foram desconsideradas (de '+linhasOriginais+' linhas do arquivo).':'')+
         (ignorados.length?'\nExemplos: '+ignorados.slice(0,15).join(', '):'')+
         '\nNenhum produto novo foi criado; descrições DA0 preservadas.');
       toast(salvos+' preço(s) de tabelas importados!','success');
