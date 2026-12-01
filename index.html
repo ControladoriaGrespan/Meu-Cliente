@@ -5439,6 +5439,23 @@ function PaginaClientes({ profile, modulo }) {
   // Troca do vendedor de um cliente — Administrador e Gestão de Adm. de Vendas. Fica no histórico de carteiras.
   const podeTrocarVendedor = ['admin','gestao_adm_vendas'].includes(profile.papel);
   const [trocaVendedor,setTrocaVendedor]=useState(null); // { c, vendedor_id, motivo, salvando }
+  // Troca da tabela de preço de um cliente — Administrador e Gestão de Adm. de Vendas.
+  const [trocaTabela,setTrocaTabela]=useState(null); // { c, tabela_id, salvando }
+  async function confirmarTrocaTabela(){
+    const t=trocaTabela;if(!t||t.salvando)return;
+    if(!t.tabela_id)return toast('Selecione a tabela de preço.','error');
+    if(t.tabela_id===t.c.tabela_preco_id)return toast('O cliente já está nesta tabela de preço.','error');
+    setTrocaTabela({...t,salvando:true});
+    const {data,error}=await sb.rpc('mc_alterar_tabela_preco_cliente',{p_cliente_id:t.c.id,p_tabela_id:t.tabela_id});
+    if(error){
+      setTrocaTabela({...t,salvando:false});
+      return toast(/mc_alterar_tabela_preco_cliente|schema cache/i.test(error.message)
+        ?'Troca de tabela ainda não instalada no banco (migração 20261201_checkin_mensagem_e_tabela_preco_cliente).':'Tabela não alterada: '+error.message,'error');
+    }
+    const semItens=data&&Number(data.itens_na_tabela)===0;
+    toast('Tabela de preço do cliente alterada.'+(semItens?' Atenção: a tabela escolhida está sem preços cadastrados.':''),semItens?'error':'success');
+    setTrocaTabela(null);carregar();
+  }
   function abrirTrocaVendedor(c){
     setTrocaVendedor({c,vendedor_id:'',motivo:'',salvando:false});
     carregarVendedoresCadastro();
@@ -5581,6 +5598,19 @@ function PaginaClientes({ profile, modulo }) {
         onChange: e => { setPaginaClientes(0); setBusca(e.target.value); }
       }))),
 
+    trocaTabela&&h(Modal,{titulo:'Alterar tabela de preço do cliente',
+      sub:[trocaTabela.c.codigo_totvs,trocaTabela.c.razao_social].filter(Boolean).join(' — '),
+      onClose:()=>!trocaTabela.salvando&&setTrocaTabela(null),
+      acoes:h(React.Fragment,null,
+        h('button',{className:'btn btn-secondary',disabled:trocaTabela.salvando,onClick:()=>setTrocaTabela(null)},'Cancelar'),
+        h('button',{className:'btn btn-primary',disabled:trocaTabela.salvando||!trocaTabela.tabela_id,onClick:confirmarTrocaTabela},trocaTabela.salvando?'Salvando...':'Alterar tabela'))},
+      h('div',{style:{display:'grid',gap:12}},
+        h('div',{className:'page-sub'},'Tabela atual: '+(tabelasPrecoClientes[trocaTabela.c.tabela_preco_id]||'sem tabela vinculada')),
+        h(Campo,{label:'Nova tabela de preço',obrigatorio:true},h('select',{className:'form-select',value:trocaTabela.tabela_id,onChange:e=>setTrocaTabela(t=>t?({...t,tabela_id:e.target.value}):t)},
+          h('option',{value:''},'Selecione...'),
+          Object.entries(tabelasPrecoClientes).filter(([id])=>id!==trocaTabela.c.tabela_preco_id)
+            .sort((a,b)=>String(a[1]).localeCompare(String(b[1]),'pt-BR',{numeric:true})).map(([id,nome])=>h('option',{key:id,value:id},nome)))),
+        h('div',{className:'page-sub'},'Vale para os próximos pedidos do cliente. Pedidos já lançados mantêm o preço gravado.'))),
     trocaVendedor&&h(Modal,{titulo:'Alterar vendedor do cliente',
       sub:[trocaVendedor.c.codigo_totvs,trocaVendedor.c.razao_social].filter(Boolean).join(' — '),
       onClose:()=>!trocaVendedor.salvando&&setTrocaVendedor(null),
@@ -5730,6 +5760,7 @@ function PaginaClientes({ profile, modulo }) {
                         }, 'Salvar código'),
                         podeEditar && h('button',{className:'btn btn-secondary btn-sm',onClick:()=>setFiscalCliente({...c})},'Configurar fiscal'),
                         podeTrocarVendedor && h('button',{className:'btn btn-secondary btn-sm',onClick:()=>abrirTrocaVendedor(c)},'Alterar vendedor'),
+                        podeTrocarVendedor && h('button',{className:'btn btn-secondary btn-sm',onClick:()=>setTrocaTabela({c,tabela_id:'',salvando:false})},'Alterar tabela'),
                         podeEditarAcordo && h('button', {
                           className: 'btn btn-secondary btn-sm',
                           disabled: !(c.id in editandoAcordo),
