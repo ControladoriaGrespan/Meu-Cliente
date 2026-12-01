@@ -5436,43 +5436,66 @@ function PaginaClientes({ profile, modulo }) {
     setNovoCliente({...NOVO_CLIENTE_VAZIO});
     carregarVendedoresCadastro();
   }
-  // Troca do vendedor de um cliente — Administrador e Gestão de Adm. de Vendas. Fica no histórico de carteiras.
-  const podeTrocarVendedor = ['admin','gestao_adm_vendas'].includes(profile.papel);
-  const [trocaVendedor,setTrocaVendedor]=useState(null); // { c, vendedor_id, motivo, salvando }
-  // Troca da tabela de preço de um cliente — Administrador e Gestão de Adm. de Vendas.
-  const [trocaTabela,setTrocaTabela]=useState(null); // { c, tabela_id, salvando }
-  async function confirmarTrocaTabela(){
-    const t=trocaTabela;if(!t||t.salvando)return;
-    if(!t.tabela_id)return toast('Selecione a tabela de preço.','error');
-    if(t.tabela_id===t.c.tabela_preco_id)return toast('O cliente já está nesta tabela de preço.','error');
-    setTrocaTabela({...t,salvando:true});
-    const {data,error}=await sb.rpc('mc_alterar_tabela_preco_cliente',{p_cliente_id:t.c.id,p_tabela_id:t.tabela_id});
-    if(error){
-      setTrocaTabela({...t,salvando:false});
-      return toast(/mc_alterar_tabela_preco_cliente|schema cache/i.test(error.message)
-        ?'Troca de tabela ainda não instalada no banco (migração 20261201_checkin_mensagem_e_tabela_preco_cliente).':'Tabela não alterada: '+error.message,'error');
-    }
-    const semItens=data&&Number(data.itens_na_tabela)===0;
-    toast('Tabela de preço do cliente alterada.'+(semItens?' Atenção: a tabela escolhida está sem preços cadastrados.':''),semItens?'error':'success');
-    setTrocaTabela(null);carregar();
-  }
-  function abrirTrocaVendedor(c){
-    setTrocaVendedor({c,vendedor_id:'',motivo:'',salvando:false});
+  // Edição completa do cadastro (lápis) — Administrador e Gestão de Adm. de Vendas.
+  // Só os campos alterados vão para o banco; troca de vendedor fica no histórico de carteiras.
+  const podeEdicaoCompleta = ['admin','gestao_adm_vendas'].includes(profile.papel);
+  const CAMPOS_EDICAO_CLIENTE=['codigo_totvs','loja_totvs','razao_social','nome_fantasia','cnpj_cpf','telefone','email','condicao_pagamento','acordo_comercial',
+    'tipo_cliente_tes','grupo_tributario_tes','endereco_cep','endereco_logradouro','endereco_numero','endereco_complemento','endereco_bairro','cidade','estado',
+    'endereco_latitude','endereco_longitude','tabela_preco_id','vendedor_id'];
+  const [edicaoCliente,setEdicaoCliente]=useState(null); // { c, f, motivo, salvando }
+  const campoEdicao=(campo,valor)=>setEdicaoCliente(x=>x?({...x,f:{...x.f,[campo]:valor}}):x);
+  function abrirEdicaoCliente(c){
+    const f={ativo:c.ativo!==false};
+    CAMPOS_EDICAO_CLIENTE.forEach(k=>{f[k]=c[k]==null?'':String(c[k]);});
+    setEdicaoCliente({c,f,motivo:'',salvando:false});
     carregarVendedoresCadastro();
   }
-  async function confirmarTrocaVendedor(){
-    const t=trocaVendedor;if(!t||t.salvando)return;
-    if(!t.vendedor_id)return toast('Selecione o novo vendedor.','error');
-    if(t.vendedor_id===t.c.vendedor_id)return toast('O cliente já está com este vendedor.','error');
-    setTrocaVendedor({...t,salvando:true});
-    const {error}=await sb.rpc('mc_alterar_vendedor_cliente',{p_cliente_id:t.c.id,p_vendedor_novo_id:t.vendedor_id,p_motivo:String(t.motivo||'').trim()||null});
-    if(error){
-      setTrocaVendedor({...t,salvando:false});
-      return toast(/mc_alterar_vendedor_cliente|schema cache/i.test(error.message)
-        ?'Troca de vendedor ainda não instalada no banco (migração 20261201_alterar_vendedor_cliente).':'Vendedor não alterado: '+error.message,'error');
+  function alteracoesEdicaoCliente(e){
+    const dados={};
+    CAMPOS_EDICAO_CLIENTE.forEach(k=>{
+      const antes=e.c[k]==null?'':String(e.c[k]).trim();
+      let depois=String(e.f[k]==null?'':e.f[k]).trim();
+      if(k==='endereco_latitude'||k==='endereco_longitude')depois=depois.replace(',','.');
+      if(depois!==antes)dados[k]=depois;
+    });
+    if(e.f.ativo!==(e.c.ativo!==false))dados.ativo=!!e.f.ativo;
+    return dados;
+  }
+  async function consultarCepEdicao(cep){
+    const limpo=String(cep||'').replace(/\D/g,'');if(limpo.length!==8)return;
+    try{const resposta=await fetch('https://viacep.com.br/ws/'+limpo+'/json/');const d=await resposta.json();
+      if(!d.erro)setEdicaoCliente(x=>x?({...x,f:{...x.f,endereco_logradouro:(d.logradouro||x.f.endereco_logradouro||'').toUpperCase(),endereco_bairro:(d.bairro||x.f.endereco_bairro||'').toUpperCase(),cidade:(d.localidade||x.f.cidade||'').toUpperCase(),estado:d.uf||x.f.estado}}):x);
+    }catch(err){console.warn('CEP indisponível',err);}
+  }
+  async function salvarEdicaoCliente(){
+    const e=edicaoCliente;if(!e||e.salvando)return;
+    const dados=alteracoesEdicaoCliente(e);
+    if(!Object.keys(dados).length)return toast('Nenhuma alteração para salvar.','error');
+    if('razao_social' in dados&&dados.razao_social.length<3)return toast('Informe a razão social.','error');
+    if('cnpj_cpf' in dados&&dados.cnpj_cpf){
+      const doc=dados.cnpj_cpf.replace(/\D/g,'');
+      if(doc.length!==11&&doc.length!==14)return toast('Informe o CNPJ (14 dígitos) ou o CPF (11 dígitos).','error');
+      if(doc.length===14&&!cnpjValido(doc))return toast('CNPJ inválido: confira os dígitos.','error');
     }
-    toast('Vendedor do cliente alterado.','success');
-    setTrocaVendedor(null);carregar();
+    if('codigo_totvs' in dados&&dados.codigo_totvs&&!/^[0-9A-Za-z]{1,9}$/.test(dados.codigo_totvs))return toast('Código TOTVS: use somente letras e números, sem espaços.','error');
+    if('loja_totvs' in dados&&dados.loja_totvs&&!/^\d{2}$/.test(dados.loja_totvs))return toast('Loja TOTVS: informe 2 dígitos (ex.: 01).','error');
+    if('email' in dados&&dados.email&&!/^\S+@\S+\.\S+$/.test(dados.email))return toast('E-mail inválido.','error');
+    if('vendedor_id' in dados&&!dados.vendedor_id)return toast('Selecione o vendedor do cliente.','error');
+    for(const k of ['endereco_latitude','endereco_longitude'])if(k in dados&&dados[k]&&!Number.isFinite(Number(dados[k])))return toast('Latitude e longitude: use números (ex.: -21,1234).','error');
+    if(dados.ativo===false&&!confirm('Marcar este cliente como INATIVO?'))return;
+    setEdicaoCliente({...e,salvando:true});
+    const {data,error}=await sb.rpc('mc_editar_cliente',{p_cliente_id:e.c.id,p_dados:dados,p_motivo:String(e.motivo||'').trim()||null});
+    if(error){
+      setEdicaoCliente({...e,salvando:false});
+      return toast(/mc_editar_cliente|schema cache/i.test(error.message)
+        ?'Edição de cliente ainda não instalada no banco (migração 20261201_editar_cliente_completo).':'Cadastro não alterado: '+error.message,'error');
+    }
+    const avisos=[];
+    if(data&&Number(data.documento_repetido)>0)avisos.push('existe outro cadastro com o mesmo CNPJ/CPF');
+    if(data&&data.itens_na_tabela!=null&&Number(data.itens_na_tabela)===0)avisos.push('a tabela de preço escolhida está sem preços cadastrados');
+    const qtd=data&&Array.isArray(data.alterados)?data.alterados.length:Object.keys(dados).length;
+    toast('Cadastro do cliente atualizado ('+qtd+' campo(s)).'+(avisos.length?' Atenção: '+avisos.join('; ')+'.':''),avisos.length?'error':'success');
+    setEdicaoCliente(null);carregar();
   }
   async function consultarCepNovoCliente(cep){
     const limpo=String(cep||'').replace(/\D/g,'');if(limpo.length!==8)return;
@@ -5598,32 +5621,73 @@ function PaginaClientes({ profile, modulo }) {
         onChange: e => { setPaginaClientes(0); setBusca(e.target.value); }
       }))),
 
-    trocaTabela&&h(Modal,{titulo:'Alterar tabela de preço do cliente',
-      sub:[trocaTabela.c.codigo_totvs,trocaTabela.c.razao_social].filter(Boolean).join(' — '),
-      onClose:()=>!trocaTabela.salvando&&setTrocaTabela(null),
+    edicaoCliente&&h(Modal,{titulo:'Editar cliente',largo:true,
+      sub:[edicaoCliente.c.codigo_totvs,edicaoCliente.c.razao_social].filter(Boolean).join(' — '),
+      onClose:()=>!edicaoCliente.salvando&&setEdicaoCliente(null),
       acoes:h(React.Fragment,null,
-        h('button',{className:'btn btn-secondary',disabled:trocaTabela.salvando,onClick:()=>setTrocaTabela(null)},'Cancelar'),
-        h('button',{className:'btn btn-primary',disabled:trocaTabela.salvando||!trocaTabela.tabela_id,onClick:confirmarTrocaTabela},trocaTabela.salvando?'Salvando...':'Alterar tabela'))},
-      h('div',{style:{display:'grid',gap:12}},
-        h('div',{className:'page-sub'},'Tabela atual: '+(tabelasPrecoClientes[trocaTabela.c.tabela_preco_id]||'sem tabela vinculada')),
-        h(Campo,{label:'Nova tabela de preço',obrigatorio:true},h('select',{className:'form-select',value:trocaTabela.tabela_id,onChange:e=>setTrocaTabela(t=>t?({...t,tabela_id:e.target.value}):t)},
-          h('option',{value:''},'Selecione...'),
-          Object.entries(tabelasPrecoClientes).filter(([id])=>id!==trocaTabela.c.tabela_preco_id)
-            .sort((a,b)=>String(a[1]).localeCompare(String(b[1]),'pt-BR',{numeric:true})).map(([id,nome])=>h('option',{key:id,value:id},nome)))),
-        h('div',{className:'page-sub'},'Vale para os próximos pedidos do cliente. Pedidos já lançados mantêm o preço gravado.'))),
-    trocaVendedor&&h(Modal,{titulo:'Alterar vendedor do cliente',
-      sub:[trocaVendedor.c.codigo_totvs,trocaVendedor.c.razao_social].filter(Boolean).join(' — '),
-      onClose:()=>!trocaVendedor.salvando&&setTrocaVendedor(null),
-      acoes:h(React.Fragment,null,
-        h('button',{className:'btn btn-secondary',disabled:trocaVendedor.salvando,onClick:()=>setTrocaVendedor(null)},'Cancelar'),
-        h('button',{className:'btn btn-primary',disabled:trocaVendedor.salvando||!trocaVendedor.vendedor_id,onClick:confirmarTrocaVendedor},trocaVendedor.salvando?'Salvando...':'Alterar vendedor'))},
-      h('div',{style:{display:'grid',gap:12}},
-        h('div',{className:'page-sub'},'Vendedor atual: '+((trocaVendedor.c.usuarios&&trocaVendedor.c.usuarios.nome)||'sem vendedor')),
-        h(Campo,{label:'Novo vendedor',obrigatorio:true},h('select',{className:'form-select',value:trocaVendedor.vendedor_id,onChange:e=>setTrocaVendedor(t=>t?({...t,vendedor_id:e.target.value}):t)},
-          h('option',{value:''},'Selecione...'),
-          vendedoresCadastro.filter(u=>u.id!==trocaVendedor.c.vendedor_id).map(u=>h('option',{key:u.id,value:u.id},u.nome+(u.codigo_vendedor?' ('+u.codigo_vendedor+')':'')+(u.papel!=='vendedor'?' · '+u.papel:''))))),
-        h(Campo,{label:'Motivo (opcional)'},h('input',{className:'form-input',maxLength:500,value:trocaVendedor.motivo,onChange:e=>setTrocaVendedor(t=>t?({...t,motivo:e.target.value}):t)})),
-        h('div',{className:'page-sub'},'A troca vale na hora e fica registrada no histórico de carteiras. Fichas, solicitações e pedidos já lançados continuam com o vendedor que os criou.'))),
+        h('button',{className:'btn btn-secondary',disabled:edicaoCliente.salvando,onClick:()=>setEdicaoCliente(null)},'Cancelar'),
+        h('button',{className:'btn btn-primary',disabled:edicaoCliente.salvando,onClick:salvarEdicaoCliente},edicaoCliente.salvando?'Salvando...':'Salvar alterações'))},
+      (()=>{
+        const e=edicaoCliente,f=e.f,c=e.c;
+        const inp=(campo,extra)=>h('input',{className:'form-input',value:f[campo]||'',onChange:ev=>campoEdicao(campo,ev.target.value),...(extra||{})});
+        const sel=(campo,opcoes)=>h('select',{className:'form-select',value:f[campo]||'',onChange:ev=>campoEdicao(campo,ev.target.value)},
+          ...opcoes.map(([v,t])=>h('option',{key:v,value:v},t)));
+        const linha=(...filhos)=>h('div',{style:{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(200px,1fr))',gap:12}},...filhos);
+        const secao=t=>h('div',{className:'section-title',style:{marginTop:6}},t);
+        const vendedores=vendedoresCadastro.map(u=>[u.id,u.nome+(u.codigo_vendedor?' ('+u.codigo_vendedor+')':'')+(u.papel!=='vendedor'?' · '+u.papel:'')]);
+        if(c.vendedor_id&&!vendedores.some(([id])=>id===c.vendedor_id))vendedores.unshift([c.vendedor_id,((c.usuarios&&c.usuarios.nome)||'Vendedor atual')+' (atual)']);
+        if(!c.vendedor_id)vendedores.unshift(['','Sem vendedor']);
+        const tabelas=Object.entries(tabelasPrecoClientes).sort((a,b)=>String(a[1]).localeCompare(String(b[1]),'pt-BR',{numeric:true}));
+        if(!c.tabela_preco_id)tabelas.unshift(['','Sem tabela vinculada']);
+        const comAtual=(lista,valor)=>valor&&!lista.some(([v])=>v===valor)?[...lista,[valor,valor+' (atual)']]:lista;
+        const vendedorMudou=(f.vendedor_id||'')!==(c.vendedor_id||'');
+        const qtd=Object.keys(alteracoesEdicaoCliente(e)).length;
+        return h('div',{style:{display:'grid',gap:12}},
+          secao('Identificação'),
+          linha(
+            h(Campo,{label:'Razão social',obrigatorio:true},inp('razao_social',{maxLength:150})),
+            h(Campo,{label:'Nome fantasia'},inp('nome_fantasia',{maxLength:150}))),
+          linha(
+            h(Campo,{label:'CNPJ ou CPF'},h('input',{className:'form-input',inputMode:'numeric',value:f.cnpj_cpf||'',onChange:ev=>campoEdicao('cnpj_cpf',mascaraDocCliente(ev.target.value))})),
+            h(Campo,{label:'Código TOTVS'},inp('codigo_totvs',{maxLength:9})),
+            h(Campo,{label:'Loja TOTVS'},h('input',{className:'form-input',inputMode:'numeric',maxLength:2,placeholder:'01',value:f.loja_totvs||'',onChange:ev=>campoEdicao('loja_totvs',ev.target.value.replace(/\D/g,'').slice(0,2))})),
+            h(Campo,{label:'Situação do cadastro'},h('select',{className:'form-select',value:f.ativo?'1':'0',onChange:ev=>campoEdicao('ativo',ev.target.value==='1')},
+              h('option',{value:'1'},'Ativo'),h('option',{value:'0'},'Inativo')))),
+          secao('Comercial'),
+          linha(
+            h(Campo,{label:'Vendedor responsável'},sel('vendedor_id',vendedores)),
+            h(Campo,{label:'Tabela de preço'},sel('tabela_preco_id',tabelas)),
+            h(Campo,{label:'Condição de pagamento (código)'},inp('condicao_pagamento',{maxLength:30}))),
+          vendedorMudou&&h(Campo,{label:'Motivo da troca de vendedor (opcional)'},h('input',{className:'form-input',maxLength:500,value:e.motivo,onChange:ev=>setEdicaoCliente(x=>x?({...x,motivo:ev.target.value}):x)})),
+          h(Campo,{label:'Acordo comercial'},h('textarea',{className:'form-input',rows:2,value:f.acordo_comercial||'',onChange:ev=>campoEdicao('acordo_comercial',ev.target.value)})),
+          secao('Fiscal (TES Inteligente)'),
+          linha(
+            h(Campo,{label:'Tipo de cliente'},sel('tipo_cliente_tes',comAtual([['','Não informado'],['Cons.Final','Consumidor Final'],['Solidario','Solidário'],['Produtor Rural','Produtor Rural']],c.tipo_cliente_tes))),
+            h(Campo,{label:'Grupo tributário'},sel('grupo_tributario_tes',comAtual([['','Não informado'],['C01','C01'],['C02','C02'],['C03','C03'],['SEM GRUPO','Sem grupo (confirmado pelo Fiscal)']],c.grupo_tributario_tes)))),
+          secao('Contato'),
+          linha(
+            h(Campo,{label:'Telefone'},inp('telefone',{maxLength:30})),
+            h(Campo,{label:'E-mail'},inp('email',{type:'email',maxLength:120}))),
+          secao('Endereço'),
+          linha(
+            h(Campo,{label:'CEP'},h('input',{className:'form-input',inputMode:'numeric',maxLength:9,value:f.endereco_cep||'',
+              onChange:ev=>{const v=ev.target.value.replace(/\D/g,'').slice(0,8).replace(/^(\d{5})(\d)/,'$1-$2');campoEdicao('endereco_cep',v);consultarCepEdicao(v);}})),
+            h(Campo,{label:'Rua'},inp('endereco_logradouro',{maxLength:150})),
+            h(Campo,{label:'Número'},inp('endereco_numero',{maxLength:20}))),
+          linha(
+            h(Campo,{label:'Bairro'},inp('endereco_bairro',{maxLength:100})),
+            h(Campo,{label:'Complemento'},inp('endereco_complemento',{maxLength:100})),
+            h(Campo,{label:'Cidade'},inp('cidade',{maxLength:100})),
+            h(Campo,{label:'UF'},inp('estado',{maxLength:2,style:{textTransform:'uppercase'}}))),
+          linha(
+            h(Campo,{label:'Latitude (mapa da Visita Técnica)'},inp('endereco_latitude',{maxLength:24,inputMode:'decimal'})),
+            h(Campo,{label:'Longitude (mapa da Visita Técnica)'},inp('endereco_longitude',{maxLength:24,inputMode:'decimal'}))),
+          secao('Dados do sistema (somente leitura)'),
+          h('div',{className:'page-sub'},
+            'Origem: '+(c.origem||'—')+' · Cadastrado em: '+(c.created_at?new Date(c.created_at).toLocaleString('pt-BR'):'—')+
+            ' · Ficha vinculada: '+(c.ficha_id?'sim':'não')+' · ID: '+c.id),
+          h('div',{className:'page-sub'},(qtd?qtd+' campo(s) alterado(s). ':'')+'Só os campos alterados são gravados. A troca de vendedor fica registrada no histórico de carteiras; pedidos, fichas e solicitações já lançados não mudam.'));
+      })()),
     novoCliente&&h(Modal,{titulo:'Cadastrar cliente',sub:'Cadastro direto pelo Administrador · não passa por ficha nem por aprovação',largo:true,
       onClose:()=>!salvandoNovoCliente&&setNovoCliente(null),
       acoes:h(React.Fragment,null,
@@ -5719,7 +5783,9 @@ function PaginaClientes({ profile, modulo }) {
                   const st = statusCliente(c);
                   const emEdicao = c.id in editandoTotvs;
                   return h('tr', { key: c.id },
-                    h('td', null,
+                    h('td', null, h('div', { style: { display: 'flex', gap: 6, alignItems: 'center' } },
+                      podeEdicaoCompleta && h('button', { className: 'btn btn-secondary btn-sm', style: { padding: '4px 8px' },
+                        title: 'Editar todos os dados do cliente', 'aria-label': 'Editar cliente', onClick: () => abrirEdicaoCliente(c) }, '\u270E'),
                       podeEditar
                         ? h('input', {
                             className: 'form-input sm',
@@ -5728,7 +5794,7 @@ function PaginaClientes({ profile, modulo }) {
                             value: emEdicao ? editandoTotvs[c.id] : (c.codigo_totvs || ''),
                             onChange: e => setEditandoTotvs(prev => ({ ...prev, [c.id]: e.target.value }))
                           })
-                        : h('span', { className: 'mono' }, c.codigo_totvs || '—')),
+                        : h('span', { className: 'mono' }, c.codigo_totvs || '—'))),
                     h('td', null, !String(c.codigo_totvs || '').trim() ? h('span', { className: 'badge badge-yellow' }, 'Sem Código') : h('span', { className: 'badge badge-green' }, 'Com Código')),
                     h('td',{className:'strong'},h('button',{className:'btn btn-secondary btn-sm',onClick:()=>setContaCorrenteCliente(c),title:'Abrir conta corrente'},c.razao_social||'—')),
                     h('td', null, c.nome_fantasia || '—'),
@@ -5750,7 +5816,7 @@ function PaginaClientes({ profile, modulo }) {
                     h('td', { className: 'mono' }, fmtMoeda(c.fichas_clientes && c.fichas_clientes.faturamento_previsto)),
                     h('td', null, h('span', { className: `badge ${c.origem === 'totvs' ? 'badge-blue' : 'badge-gray'}` }, c.origem || '—')),
                     h('td', null, h('span', { className: `badge ${st.cls}` }, st.txt)),
-                    h('td',null,h('button',{className:'btn btn-secondary btn-sm',onClick:()=>setEnderecoCliente({...c})},c.endereco_logradouro?'Ver / Editar endereço':'Cadastrar endereço')),
+                    h('td',null,h('button',{className:'btn btn-secondary btn-sm',onClick:()=>podeEdicaoCompleta?abrirEdicaoCliente(c):setEnderecoCliente({...c})},c.endereco_logradouro?'Ver / Editar endereço':'Cadastrar endereço')),
                     (podeEditar || podeEditarAcordo) && h('td', null,
                       h('div', { style: { display: 'flex', gap: 6, flexWrap: 'wrap' } },
                         podeEditar && h('button', {
@@ -5758,9 +5824,7 @@ function PaginaClientes({ profile, modulo }) {
                           disabled: !emEdicao,
                           onClick: () => salvarTotvs(c)
                         }, 'Salvar código'),
-                        podeEditar && h('button',{className:'btn btn-secondary btn-sm',onClick:()=>setFiscalCliente({...c})},'Configurar fiscal'),
-                        podeTrocarVendedor && h('button',{className:'btn btn-secondary btn-sm',onClick:()=>abrirTrocaVendedor(c)},'Alterar vendedor'),
-                        podeTrocarVendedor && h('button',{className:'btn btn-secondary btn-sm',onClick:()=>setTrocaTabela({c,tabela_id:'',salvando:false})},'Alterar tabela'),
+                        podeEditar && !podeEdicaoCompleta && h('button',{className:'btn btn-secondary btn-sm',onClick:()=>setFiscalCliente({...c})},'Configurar fiscal'),
                         podeEditarAcordo && h('button', {
                           className: 'btn btn-secondary btn-sm',
                           disabled: !(c.id in editandoAcordo),
