@@ -5362,6 +5362,71 @@ function PaginaClientes({ profile, modulo }) {
     carregar();
   }
 
+  // Cadastro direto de cliente — somente Administrador. Não passa por ficha nem por aprovação.
+  const NOVO_CLIENTE_VAZIO={codigo_totvs:'',loja_totvs:'01',razao_social:'',nome_fantasia:'',cnpj_cpf:'',vendedor_id:'',tabela_preco_id:'',telefone:'',email:'',
+    endereco_cep:'',endereco_logradouro:'',endereco_numero:'',endereco_bairro:'',endereco_complemento:'',cidade:'',estado:''};
+  const podeCadastrarDireto = profile.papel==='admin';
+  const [novoCliente,setNovoCliente]=useState(null);
+  const [salvandoNovoCliente,setSalvandoNovoCliente]=useState(false);
+  const [vendedoresCadastro,setVendedoresCadastro]=useState([]);
+  const campoNovoCliente=(campo,valor)=>setNovoCliente(x=>x?({...x,[campo]:valor}):x);
+  const mascaraDocCliente=v=>{const d=String(v||'').replace(/\D/g,'').slice(0,14);
+    if(d.length<=11)return d.replace(/^(\d{3})(\d)/,'$1.$2').replace(/^(\d{3})\.(\d{3})(\d)/,'$1.$2.$3').replace(/\.(\d{3})(\d{1,2})$/,'.$1-$2');
+    return mascaraCnpj(d);};
+  async function abrirNovoCliente(){
+    setNovoCliente({...NOVO_CLIENTE_VAZIO});
+    const {data,error}=await sb.from('usuarios').select('id,nome,papel,codigo_vendedor,ativo').in('papel',['vendedor','supervisor','coordenador']).order('nome');
+    if(error)return toast('Não foi possível listar os vendedores: '+error.message,'error');
+    setVendedoresCadastro((data||[]).filter(u=>u.ativo!==false));
+  }
+  async function consultarCepNovoCliente(cep){
+    const limpo=String(cep||'').replace(/\D/g,'');if(limpo.length!==8)return;
+    try{const resposta=await fetch('https://viacep.com.br/ws/'+limpo+'/json/');const d=await resposta.json();
+      if(!d.erro)setNovoCliente(x=>x?({...x,endereco_logradouro:(d.logradouro||x.endereco_logradouro||'').toUpperCase(),endereco_bairro:(d.bairro||x.endereco_bairro||'').toUpperCase(),cidade:(d.localidade||x.cidade||'').toUpperCase(),estado:d.uf||x.estado}):x);
+    }catch(e){console.warn('CEP indisponível',e);}
+  }
+  async function salvarNovoCliente(){
+    const n=novoCliente;if(!n||salvandoNovoCliente)return;
+    if(!podeCadastrarDireto)return toast('Somente o Administrador cadastra cliente direto.','error');
+    const txt=v=>String(v||'').trim();
+    const razao=txt(n.razao_social).toUpperCase();
+    const doc=txt(n.cnpj_cpf).replace(/\D/g,'');
+    const codigo=txt(n.codigo_totvs);
+    const loja=txt(n.loja_totvs);
+    if(razao.length<3)return toast('Informe a razão social.','error');
+    if(doc.length!==11&&doc.length!==14)return toast('Informe o CNPJ (14 dígitos) ou o CPF (11 dígitos).','error');
+    if(doc.length===14&&!cnpjValido(doc))return toast('CNPJ inválido: confira os dígitos.','error');
+    if(codigo&&!/^[0-9A-Za-z]{1,9}$/.test(codigo))return toast('Código TOTVS: use somente letras e números, sem espaços.','error');
+    if(loja&&!/^\d{2}$/.test(loja))return toast('Loja TOTVS: informe 2 dígitos (ex.: 01).','error');
+    if(n.email&&!/^\S+@\S+\.\S+$/.test(txt(n.email)))return toast('E-mail inválido.','error');
+    setSalvandoNovoCliente(true);
+    try{
+      // Duplicidade: mesmo CNPJ/CPF (com ou sem máscara) ou mesmo Código TOTVS.
+      const docMascarado=mascaraDocCliente(doc);
+      const {data:porDoc,error:e1}=await sb.from('clientes').select('id,codigo_totvs,razao_social').in('cnpj_cpf',[doc,docMascarado]).limit(1);
+      if(e1)throw e1;
+      if(porDoc&&porDoc.length)throw Error('Já existe cliente com este CNPJ/CPF: '+[porDoc[0].codigo_totvs,porDoc[0].razao_social].filter(Boolean).join(' — ')+'.');
+      if(codigo){
+        const {data:porCod,error:e2}=await sb.from('clientes').select('id,codigo_totvs,loja_totvs,razao_social').eq('codigo_totvs',codigo).limit(20);
+        if(e2)throw e2;
+        const mesmo=(porCod||[]).find(c=>!loja||!c.loja_totvs||c.loja_totvs===loja);
+        if(mesmo)throw Error('Já existe cliente com o Código TOTVS '+codigo+(mesmo.loja_totvs?' / loja '+mesmo.loja_totvs:'')+': '+mesmo.razao_social+'.');
+      }
+      const {error}=await sb.from('clientes').insert({
+        origem:'totvs',razao_social:razao,nome_fantasia:txt(n.nome_fantasia).toUpperCase()||null,cnpj_cpf:docMascarado,
+        codigo_totvs:codigo||null,loja_totvs:loja||null,vendedor_id:n.vendedor_id||null,tabela_preco_id:n.tabela_preco_id||null,
+        telefone:txt(n.telefone)||null,email:txt(n.email).toLowerCase()||null,
+        endereco_cep:txt(n.endereco_cep)||null,endereco_logradouro:txt(n.endereco_logradouro).toUpperCase()||null,endereco_numero:txt(n.endereco_numero)||null,
+        endereco_bairro:txt(n.endereco_bairro).toUpperCase()||null,endereco_complemento:txt(n.endereco_complemento).toUpperCase()||null,
+        cidade:txt(n.cidade).toUpperCase()||null,estado:txt(n.estado).toUpperCase()||null
+      });
+      if(error)throw error;
+      toast('Cliente cadastrado.','success');
+      setNovoCliente(null);setPaginaClientes(0);setBusca(codigo||razao);carregar();
+    }catch(err){toast('Cliente não cadastrado: '+(err.message||err),'error');}
+    finally{setSalvandoNovoCliente(false);}
+  }
+
   async function salvarAcordo(c) {
     const valor = String(editandoAcordo[c.id] == null ? (c.acordo_comercial || '') : editandoAcordo[c.id]).trim();
     const { error } = await sb.from('clientes').update({ acordo_comercial: valor || null }).eq('id', c.id);
@@ -5425,6 +5490,7 @@ function PaginaClientes({ profile, modulo }) {
           `${totalClientes} cliente(s)` + (semCodigo ? ` · ${semCodigo} sem código TOTVS` : '') +
           (podeEditar ? ' · Código TOTVS editável pelo Adm. de Vendas após o cadastro no TOTVS' : ''))),
       h('div', { style: { display: 'flex', gap: 12, alignItems: 'center', flexWrap: 'wrap' } },
+      podeCadastrarDireto && h('button', { className: 'btn btn-primary btn-sm', onClick: abrirNovoCliente }, '+ Cadastrar cliente'),
       h('label', { style: { display: 'flex', gap: 6, alignItems: 'center', cursor: 'pointer', fontSize: 13, fontWeight: 600 } },
         h('input', { type: 'checkbox', checked: somenteSemCodigo, onChange: e => { setPaginaClientes(0); setSomenteSemCodigo(e.target.checked); } }), 'Sem Código TOTVS'),
       h('input', {
@@ -5435,6 +5501,44 @@ function PaginaClientes({ profile, modulo }) {
         onChange: e => { setPaginaClientes(0); setBusca(e.target.value); }
       }))),
 
+    novoCliente&&h(Modal,{titulo:'Cadastrar cliente',sub:'Cadastro direto pelo Administrador · não passa por ficha nem por aprovação',largo:true,
+      onClose:()=>!salvandoNovoCliente&&setNovoCliente(null),
+      acoes:h(React.Fragment,null,
+        h('button',{className:'btn btn-secondary',disabled:salvandoNovoCliente,onClick:()=>setNovoCliente(null)},'Cancelar'),
+        h('button',{className:'btn btn-primary',disabled:salvandoNovoCliente,onClick:salvarNovoCliente},salvandoNovoCliente?'Salvando...':'Cadastrar cliente'))},
+      (()=>{
+        const inp=(campo,extra)=>h('input',{className:'form-input',value:novoCliente[campo]||'',onChange:e=>campoNovoCliente(campo,e.target.value),...(extra||{})});
+        const linha=(...filhos)=>h('div',{style:{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(200px,1fr))',gap:12}},...filhos);
+        return h('div',{style:{display:'grid',gap:12}},
+          linha(
+            h(Campo,{label:'Razão social',obrigatorio:true},inp('razao_social',{maxLength:150,autoFocus:true,style:{textTransform:'uppercase'}})),
+            h(Campo,{label:'Nome fantasia'},inp('nome_fantasia',{maxLength:150,style:{textTransform:'uppercase'}}))),
+          linha(
+            h(Campo,{label:'CNPJ ou CPF',obrigatorio:true},h('input',{className:'form-input',inputMode:'numeric',value:novoCliente.cnpj_cpf||'',onChange:e=>campoNovoCliente('cnpj_cpf',mascaraDocCliente(e.target.value))})),
+            h(Campo,{label:'Código TOTVS'},inp('codigo_totvs',{maxLength:9,placeholder:'Pode ser informado depois'})),
+            h(Campo,{label:'Loja TOTVS'},inp('loja_totvs',{maxLength:2,inputMode:'numeric'}))),
+          linha(
+            h(Campo,{label:'Vendedor responsável'},h('select',{className:'form-select',value:novoCliente.vendedor_id||'',onChange:e=>campoNovoCliente('vendedor_id',e.target.value)},
+              h('option',{value:''},'Sem vendedor'),
+              vendedoresCadastro.map(u=>h('option',{key:u.id,value:u.id},u.nome+(u.codigo_vendedor?' ('+u.codigo_vendedor+')':'')+(u.papel!=='vendedor'?' · '+u.papel:''))))),
+            h(Campo,{label:'Tabela de preço'},h('select',{className:'form-select',value:novoCliente.tabela_preco_id||'',onChange:e=>campoNovoCliente('tabela_preco_id',e.target.value)},
+              h('option',{value:''},'Sem tabela'),
+              Object.entries(tabelasPrecoClientes).sort((a,b)=>String(a[1]).localeCompare(String(b[1]))).map(([id,nome])=>h('option',{key:id,value:id},nome))))),
+          linha(
+            h(Campo,{label:'Telefone'},inp('telefone',{maxLength:30})),
+            h(Campo,{label:'E-mail'},inp('email',{type:'email',maxLength:120}))),
+          linha(
+            h(Campo,{label:'CEP'},h('input',{className:'form-input',inputMode:'numeric',maxLength:9,value:novoCliente.endereco_cep||'',
+              onChange:e=>{const v=e.target.value.replace(/\D/g,'').slice(0,8).replace(/^(\d{5})(\d)/,'$1-$2');campoNovoCliente('endereco_cep',v);consultarCepNovoCliente(v);}})),
+            h(Campo,{label:'Rua'},inp('endereco_logradouro',{maxLength:150,style:{textTransform:'uppercase'}})),
+            h(Campo,{label:'Número'},inp('endereco_numero',{maxLength:20}))),
+          linha(
+            h(Campo,{label:'Bairro'},inp('endereco_bairro',{maxLength:100,style:{textTransform:'uppercase'}})),
+            h(Campo,{label:'Complemento'},inp('endereco_complemento',{maxLength:100,style:{textTransform:'uppercase'}})),
+            h(Campo,{label:'Cidade'},inp('cidade',{maxLength:100,style:{textTransform:'uppercase'}})),
+            h(Campo,{label:'UF'},inp('estado',{maxLength:2,style:{textTransform:'uppercase'}}))),
+          h('div',{className:'page-sub'},'O cliente entra na base como "importado", igual aos clientes vindos do TOTVS. Acordo comercial e classificação fiscal continuam sendo ajustados na própria lista de Clientes.'));
+      })()),
     (podeEditarAcordo||profile.papel==='admin')&&h('div',{className:'card',style:{marginBottom:12}},
       h('div',{style:{display:'flex',alignItems:'center',justifyContent:'space-between',gap:12,flexWrap:'wrap'}},
         h('div',null,h('div',{className:'section-title'},'Levantamento de Acordos e Riscos Financeiros'),
