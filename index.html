@@ -5374,6 +5374,59 @@ function PaginaClientes({ profile, modulo }) {
   const mascaraDocCliente=v=>{const d=String(v||'').replace(/\D/g,'').slice(0,14);
     if(d.length<=11)return d.replace(/^(\d{3})(\d)/,'$1.$2').replace(/^(\d{3})\.(\d{3})(\d)/,'$1.$2.$3').replace(/\.(\d{3})(\d{1,2})$/,'.$1-$2');
     return mascaraCnpj(d);};
+  // Levantamento em Excel: clientes sem tabela de preço e clientes cuja tabela está sem itens.
+  const [exportandoSemPreco,setExportandoSemPreco]=useState(false);
+  async function exportarClientesSemPreco(){
+    if(exportandoSemPreco)return;
+    setExportandoSemPreco(true);
+    try{
+      const paginar=async montar=>{
+        const todos=[];
+        for(let i=0;i<60;i++){
+          const {data,error}=await montar().range(i*1000,i*1000+999);
+          if(error)throw error;
+          todos.push(...(data||[]));
+          if(!data||data.length<1000)break;
+        }
+        return todos;
+      };
+      const tabelas=await paginar(()=>sb.from('tabelas_preco').select('id,codigo,descricao').order('codigo'));
+      // Uma consulta leve por tabela: existe ao menos um item com preço?
+      const comItens=new Set();
+      for(let i=0;i<tabelas.length;i+=12){
+        const lote=tabelas.slice(i,i+12);
+        const res=await Promise.all(lote.map(t=>sb.from('tabela_preco_itens').select('produto_id').eq('tabela_id',t.id).limit(1)));
+        res.forEach((r,j)=>{if(r.error)throw r.error;if((r.data||[]).length)comItens.add(lote[j].id);});
+      }
+      const clientes=await paginar(()=>sb.from('clientes')
+        .select('id,codigo_totvs,loja_totvs,razao_social,nome_fantasia,cnpj_cpf,cidade,estado,ativo,tabela_preco_id,usuarios:vendedor_id(nome)')
+        .order('razao_social').order('id'));
+      const vinculos=await paginar(()=>sb.from('cliente_rotas').select('cliente_id,rotas(nome)').order('id'));
+      const rotasCli={};
+      vinculos.forEach(v=>{const n=v.rotas&&v.rotas.nome;if(n)(rotasCli[v.cliente_id]=rotasCli[v.cliente_id]||[]).push(n);});
+      const tab=Object.fromEntries(tabelas.map(t=>[t.id,t]));
+      const ativos=clientes.filter(c=>c.ativo!==false);
+      const linha=c=>[c.codigo_totvs||'',c.loja_totvs||'',c.razao_social||'',c.nome_fantasia||'',c.cnpj_cpf||'',
+        (c.cidade||'')+(c.estado?'/'+c.estado:''),(c.usuarios&&c.usuarios.nome)||'',(rotasCli[c.id]||[]).join(', '),(rotasCli[c.id]||[]).length?'Sim':'Não'];
+      const cab=['Código TOTVS','Loja','Razão social','Nome fantasia','CNPJ/CPF','Cidade/UF','Vendedor','Rotas','Em rota'];
+      const vazia=ativos.filter(c=>c.tabela_preco_id&&!comItens.has(c.tabela_preco_id));
+      const semTabela=ativos.filter(c=>!c.tabela_preco_id);
+      const porTabela={};
+      vazia.forEach(c=>{const k=c.tabela_preco_id;porTabela[k]=porTabela[k]||{total:0,rota:0};porTabela[k].total++;if((rotasCli[c.id]||[]).length)porTabela[k].rota++;});
+      const wb=XLSX.utils.book_new();
+      const aba=(nome,linhas,larguras)=>{const ws=XLSX.utils.aoa_to_sheet(linhas);ws['!cols']=larguras.map(w=>({wch:w}));XLSX.utils.book_append_sheet(wb,ws,nome);};
+      aba('Tabelas sem itens',[['Código da tabela','Descrição','Clientes vinculados','Desses, em rota'],
+        ...tabelas.filter(t=>!comItens.has(t.id)).map(t=>[t.codigo||'',t.descricao||'',(porTabela[t.id]||{}).total||0,(porTabela[t.id]||{}).rota||0])
+          .sort((a,b)=>b[2]-a[2])],[18,44,20,18]);
+      aba('Clientes com tabela vazia',[[...cab,'Código da tabela','Descrição da tabela'],
+        ...vazia.map(c=>[...linha(c),(tab[c.tabela_preco_id]||{}).codigo||'',(tab[c.tabela_preco_id]||{}).descricao||''])],[14,6,46,30,20,24,30,26,9,16,36]);
+      aba('Clientes sem tabela',[[...cab,'Tabela de preço (preencher)'],
+        ...semTabela.sort((a,b)=>((rotasCli[b.id]||[]).length?1:0)-((rotasCli[a.id]||[]).length?1:0)).map(c=>[...linha(c),''])],[14,6,46,30,20,24,30,26,9,26]);
+      XLSX.writeFile(wb,'clientes_sem_preco_'+new Date().toISOString().slice(0,10)+'.xlsx');
+      toast('Levantamento gerado: '+vazia.length+' cliente(s) com tabela sem itens e '+semTabela.length+' sem tabela vinculada.','success');
+    }catch(err){toast('Levantamento não gerado: '+(err.message||err),'error');}
+    finally{setExportandoSemPreco(false);}
+  }
   async function carregarVendedoresCadastro(){
     const {data,error}=await sb.from('usuarios').select('id,nome,papel,codigo_vendedor,ativo').in('papel',['vendedor','supervisor','coordenador']).order('nome');
     if(error)return toast('Não foi possível listar os vendedores: '+error.message,'error');
@@ -5516,6 +5569,8 @@ function PaginaClientes({ profile, modulo }) {
           (podeEditar ? ' · Código TOTVS editável pelo Adm. de Vendas após o cadastro no TOTVS' : ''))),
       h('div', { style: { display: 'flex', gap: 12, alignItems: 'center', flexWrap: 'wrap' } },
       podeCadastrarDireto && h('button', { className: 'btn btn-primary btn-sm', onClick: abrirNovoCliente }, '+ Cadastrar cliente'),
+      podeEditar && h('button', { className: 'btn btn-secondary btn-sm', disabled: exportandoSemPreco, onClick: exportarClientesSemPreco,
+        title: 'Excel com os clientes sem tabela de preço e os clientes cuja tabela está sem itens' }, exportandoSemPreco ? 'Gerando...' : '↓ Clientes sem preço (Excel)'),
       h('label', { style: { display: 'flex', gap: 6, alignItems: 'center', cursor: 'pointer', fontSize: 13, fontWeight: 600 } },
         h('input', { type: 'checkbox', checked: somenteSemCodigo, onChange: e => { setPaginaClientes(0); setSomenteSemCodigo(e.target.checked); } }), 'Sem Código TOTVS'),
       h('input', {
