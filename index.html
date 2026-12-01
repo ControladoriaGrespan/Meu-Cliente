@@ -10727,7 +10727,7 @@ function PaginaLogisticaFichas({profile}){
     if(ids.length){
       let ff=await sb.rpc('mc_logistica_consumo_fichas');
       if(ff.error){ff=await sb.from('fichas_clientes').select('id,consumo_previsto').in('id',ids);}
-      else ff={data:(ff.data||[]).map(i=>({id:i.ficha_id,consumo_previsto:i.consumo_previsto})),error:null};
+      else ff={data:(ff.data||[]).map(i=>({id:i.ficha_id,consumo_previsto:i.consumo_previsto,cidade:i.cidade,estado:i.estado})),error:null};
       if(ff.error)toast('Previsão da ficha: '+ff.error.message,'error');
       setFichas(Object.fromEntries((ff.data||[]).map(i=>[i.id,i])));
     }else setFichas({});
@@ -10806,6 +10806,7 @@ function PaginaLogisticaFichas({profile}){
     return h('tr',{key:item.id},
       h('td',null,(item.ficha_id||'').slice(0,8)),
       h('td',null,item.razao_social||'—'),
+      h('td',null,(()=>{const f=fichas[item.ficha_id]||{};return f.cidade?String(f.cidade).toUpperCase()+(f.estado?'/'+String(f.estado).toUpperCase():''):'—';})()),
       h('td',null,item.decisao_primeira_etapa),
       h('td',null,item.status==='pendente'?'Aguardando planejamento':item.status==='vinculado'?'Rotas planejadas':item.status),
       h('td',null,h('input',{className:'form-input',type:'number',min:1,max:7,step:1,
@@ -10820,7 +10821,7 @@ function PaginaLogisticaFichas({profile}){
     );
   });
   const cabecalho=h('thead',null,h('tr',null,
-    ...['Ficha','Cliente','Primeira decisão','Situação','Qtd. rotas','Rotas e dias','Previsão mensal (Kg)','Kg por rota/entrega','Total semanal (Kg)','Ação']
+    ...['Ficha','Cliente','Cidade','Primeira decisão','Situação','Qtd. rotas','Rotas e dias','Previsão mensal (Kg)','Kg por rota/entrega','Total semanal (Kg)','Ação']
       .map(t=>h('th',{key:t},t))));
   const tabela=h('div',{style:{overflowX:'auto'}},
     h('table',{className:'table'},cabecalho,h('tbody',null,...linhas)));
@@ -10885,6 +10886,20 @@ function PaginaPedidos({ profile }) {
   const [previaTotvs,setPreviaTotvs]=useState(null);
   const [confirmandoDescontoTotvs,setConfirmandoDescontoTotvs]=useState(null);
   const [historicoExportacoesTotvs,setHistoricoExportacoesTotvs]=useState([]);
+  // Exportação por lotes: pedidos já exportados não entram de novo, salvo reexportação explícita.
+  const [reexportarTotvs,setReexportarTotvs]=useState(false);
+  const [pedidosRotaDia,setPedidosRotaDia]=useState({}); // cliente_id -> código do pedido da rota/data
+  const exportacaoDoPedido=codigo=>{
+    if(!codigo)return null;
+    const lotes=historicoExportacoesTotvs.filter(e=>Array.isArray(e.pedidos)&&e.pedidos.map(String).includes(String(codigo)));
+    return lotes.length?lotes[lotes.length-1]:null; // lista vem da mais recente para a mais antiga: pega a primeira exportação
+  };
+  async function recarregarPedidosRota(rotaId,dataStr){
+    const r=await sb.from('pedidos').select('cliente_id,codigo,created_at').eq('rota_id',rotaId).eq('data_pedido',dataStr).order('created_at',{ascending:true});
+    if(r.error)return;
+    const m={};(r.data||[]).forEach(x=>{if(x.codigo)m[x.cliente_id]=x.codigo;});
+    setPedidosRotaDia(m);
+  }
   const [erroHistoricoTotvs,setErroHistoricoTotvs]=useState('');
   const [tesItens,setTesItens]=useState({});
   const [consultandoTes,setConsultandoTes]=useState(false);
@@ -10991,6 +11006,8 @@ function PaginaPedidos({ profile }) {
       .eq('rota_id',rota.id).eq('data_pedido',dataStr).order('tentativa',{ascending:false}).limit(50);
     setHistoricoExportacoesTotvs(historico.data||[]);
     setErroHistoricoTotvs(historico.error?.message||'');
+    setReexportarTotvs(false);setPedidosRotaDia({});
+    recarregarPedidosRota(rota.id,dataStr);
     setLancando({ rota, data: dataStr, clientesRota: cls });
     } catch (err) { console.error('Erro ao abrir lançamento:', err); toast('Erro ao carregar rota: ' + err.message, 'error'); }
     setClienteAtivo(null); setPedidoAnterior(null); setBonificacoesAbertas([]);setDiagnosticoBonificacoes(null); setQuantidadesBonificacao({});setHistoricoBonificacoes([]); setAmostrasAbertas([]); setAmostrasVinculadas([]); setItens([]); setObsPedido('');
@@ -11288,6 +11305,11 @@ function PaginaPedidos({ profile }) {
   }
   function setItem(idx, campo, valor) {
     setTesItens({});
+    // Produto de venda sem preço na tabela vinculada: avisa na hora, em vez de deixar o valor em branco sem explicação.
+    if(campo==='produto_id'&&valor&&clienteAtivo?.tabela_preco_id&&(itens[idx]?.tipo_item||'venda')!=='bonificacao'&&!(Number(tabelaPrecoCliente[valor])>0))
+      toast(Object.keys(tabelaPrecoCliente).length===0
+        ?'A tabela de preço deste cliente está sem itens. Informe o preço manualmente e peça a importação da tabela (DA1).'
+        :'Este produto não tem preço na tabela do cliente. Informe o preço manualmente ou atualize a tabela (DA1).','error');
     setItens(itens.map((it, i) => {
       if (i !== idx || (it.solicitacao_bonificacao_id&&campo!=='numero_nf')) return it;
       const novo = { ...it, [campo]: valor, sugestaoPedidoAnterior:false };
@@ -11471,6 +11493,7 @@ function PaginaPedidos({ profile }) {
         setItens(salvo.pedido_itens.map(it=>({...it,item_id:it.id,codigo:it.produtos?.codigo,
           descricao:it.produtos?.descricao,unidade:it.produtos?.unidade})));
         setQuantidadesBonificacao({});
+        recarregarPedidosRota(lancando.rota.id,lancando.data);
         setPedidoConfirmado({codigo:salvo.codigo||pedidoId,quantidade:salvo.pedido_itens.length,
           total:payload.reduce((v,it)=>v+it.quantidade*it.valor_unitario,0),quando:new Date().toLocaleString('pt-BR')});
         await carregarBonificacoesSolicitadas(clienteAtivo.id);
@@ -11525,6 +11548,7 @@ function PaginaPedidos({ profile }) {
         const total=payload.reduce((v,it)=>v+it.quantidade*it.valor_unitario,0);
         setPedidoEditandoId(pedidoId);
         await carregarBonificacoesComerciais(clienteAtivo.id,pedidoId);
+        recarregarPedidosRota(lancando.rota.id,lancando.data);
         setPedidoConfirmado({codigo:confere.data.codigo||pedidoId,quantidade:gravados.length,total,quando:new Date().toLocaleString('pt-BR')});
         // Recarrega os dados persistidos em vez de navegar para o próximo cliente.
         setItens(gravados.map(g=>{
@@ -11610,10 +11634,15 @@ function PaginaPedidos({ profile }) {
   async function exportarCsvTotvs(somentePrevia=false){
     if(exportandoTotvs||!lancando)return;
     const clientesRota=lancando.clientesRota||[];
-    const pendentes=clientesRota.filter(c=>statusCliente(c.id)!=='pedido_fechado');
-    if(pendentes.length)return toast('Finalize o atendimento dos '+pendentes.length+' cliente(s) restantes antes de exportar.','error');
+    // A rota pode ser exportada a qualquer momento: cada lote leva só os pedidos ainda não exportados.
+    const clientesPendentes=clientesRota.filter(c=>statusCliente(c.id)!=='pedido_fechado').length;
     setExportandoTotvs(true);
     try{
+      const anteriores=await sb.from('totvs_exportacoes').select('tentativa,pedidos')
+        .eq('rota_id',lancando.rota.id).eq('data_pedido',lancando.data);
+      if(anteriores.error)throw new Error('Histórico de exportações indisponível: '+anteriores.error.message);
+      const jaExportados=new Set((anteriores.data||[]).flatMap(e=>Array.isArray(e.pedidos)?e.pedidos.map(String):[]));
+      let ignoradosJaExportados=0;
       const {data:pedidos,error}=await sb.from('pedidos')
         .select('id,codigo,cliente_id,rota_id,data_pedido,total_nfs,clientes(razao_social,codigo_totvs,loja_totvs),pedido_itens(id,produto_id,quantidade,numero_nf,tipo_item,codigo_operacao,produtos(codigo,descricao))')
         .eq('rota_id',lancando.rota.id).eq('data_pedido',lancando.data)
@@ -11656,6 +11685,8 @@ function PaginaPedidos({ profile }) {
         // Atendimento concluído sem compra não gera linha no CSV do Protheus.
         // Mesmo que exista cabeçalho legado sem itens, não o exportar nem contar como pedido.
         if(!(pedido.pedido_itens||[]).length)continue;
+        // Pedido que já saiu em um lote anterior não entra de novo (evita subir duas vezes no Protheus).
+        if(!reexportarTotvs&&jaExportados.has(String(pedido.codigo||pedido.id))){ignoradosJaExportados++;continue;}
         const descontoPedido=descontosPorPedido[String(pedido.id)];
         if(descontoPedido){
           avisosDesconto.push({pedido:pedido.codigo||pedido.id,cliente:pedido.clientes?.razao_social||'Cliente',valor:descontoPedido.valor,apropriacoes:descontoPedido.apropriacoes});
@@ -11696,14 +11727,16 @@ function PaginaPedidos({ profile }) {
       for(const [cliente,qtd] of Object.entries(porCliente))
         if(qtd>1)erros.push('Há '+qtd+' pedidos do mesmo cliente ('+cliente+') nesta rota/data. Revise duplicidades antes da exportação.');
       const nfsPrevia=[...new Set(linhas.map(l=>l.nf))].sort((a,b)=>a-b);
-      const novaPrevia={linhas,erros,avisosDesconto,nfs:nfsPrevia,rota:lancando.rota.id,data:lancando.data};
+      const novaPrevia={linhas,erros,avisosDesconto,nfs:nfsPrevia,rota:lancando.rota.id,data:lancando.data,
+        ignorados:ignoradosJaExportados,reexportar:reexportarTotvs,clientesPendentes,
+        pedidosNoLote:new Set(linhas.map(l=>String(l.pedido))).size};
       if(somentePrevia){
         setPreviaTotvs(novaPrevia);
         toast(erros.length?'Prévia gerada com '+erros.length+' pendência(s). Corrija antes de exportar.':'Prévia validada: '+linhas.length+' item(ns), '+nfsPrevia.length+' NF(s).',erros.length?'error':'success');
         return;
       }
       // Uma nova conferência é sempre executada na exportação, mesmo após visualizar a prévia.
-      if(!previaTotvs||previaTotvs.rota!==lancando.rota.id||previaTotvs.data!==lancando.data){
+      if(!previaTotvs||previaTotvs.rota!==lancando.rota.id||previaTotvs.data!==lancando.data||!!previaTotvs.reexportar!==!!reexportarTotvs){
         setPreviaTotvs(novaPrevia);
         return toast('Confira a prévia de faturamento antes de gerar o CSV.','info');
       }
@@ -11715,7 +11748,9 @@ function PaginaPedidos({ profile }) {
         console.warn('Exportação TOTVS bloqueada:',erros);
         throw new Error(erros.slice(0,4).join(' | ')+(erros.length>4?' | e mais '+(erros.length-4)+' pendência(s). Consulte o console.':''));
       }
-      if(!linhas.length)return toast('Nenhum pedido com itens para exportar nesta rota/data. Clientes sem compra foram ignorados; nenhum CSV foi criado.','info');
+      if(!linhas.length)return toast(ignoradosJaExportados
+        ?'Todos os pedidos desta rota/data já foram exportados ('+ignoradosJaExportados+'). Nenhum CSV foi criado. Para gerar de novo, marque "Incluir pedidos já exportados".'
+        :'Nenhum pedido com itens para exportar nesta rota/data. Clientes sem compra foram ignorados; nenhum CSV foi criado.','info');
       const descontosPendentes=avisosDesconto.flatMap(d=>(d.apropriacoes||[]).filter(ap=>!ap.confirmacao));
       if(descontosPendentes.length){
         const totalDesconto=descontosPendentes.reduce((v,ap)=>v+Number(ap.valor||0),0);
@@ -11726,16 +11761,20 @@ function PaginaPedidos({ profile }) {
       const nfs=[...new Set(linhas.map(l=>l.nf))].sort((a,b)=>a-b);
       const cabecalho=['Código do Cliente','Loja do Cliente','Código do Produto','Quantidade Vendida','Código da Operação','Código da TES'];
       const nomeSeguro=String(lancando.rota.nome||'rota').replace(/[^a-zA-Z0-9_-]/g,'_');
-      const arquivos=nfs.map(nf=>'TOTVS_'+nomeSeguro+'_'+lancando.data+'_NF'+nf+'.csv');
       const pedidosIncluidos=[...new Set(linhas.map(l=>String(l.pedido)))].sort();
       // Registra ANTES de disponibilizar os arquivos: se a auditoria falhar, não exporta.
       const ultima=await sb.from('totvs_exportacoes').select('id,tentativa')
         .eq('rota_id',lancando.rota.id).eq('data_pedido',lancando.data)
         .order('tentativa',{ascending:false}).limit(1);
       if(ultima.error)throw new Error('Histórico de exportações indisponível: '+ultima.error.message+'. Execute a migração SQL.');
+      // Cada lote recebe um número: os arquivos do 2º lote em diante levam o sufixo _L2, _L3...
+      const numeroLote=Number((ultima.data||[])[0]?.tentativa||0)+1;
+      const sufixoLote=numeroLote>1?'_L'+numeroLote:'';
+      const arquivos=nfs.map(nf=>'TOTVS_'+nomeSeguro+'_'+lancando.data+'_NF'+nf+sufixoLote+'.csv');
       let motivo=null;
-      if((ultima.data||[]).length){
-        motivo=window.prompt('Esta rota/data já possui exportação TOTVS. Informe a justificativa da REEXPORTAÇÃO (mínimo 10 caracteres):','');
+      const repetidos=pedidosIncluidos.filter(c=>jaExportados.has(c));
+      if(repetidos.length){
+        motivo=window.prompt('ATENÇÃO: '+repetidos.length+' pedido(s) deste arquivo JÁ FORAM EXPORTADOS antes ('+repetidos.slice(0,6).join(', ')+(repetidos.length>6?'...':'')+'). Subir de novo no Protheus duplica o pedido. Informe a justificativa da REEXPORTAÇÃO (mínimo 10 caracteres):','');
         if(motivo===null)return toast('Reexportação cancelada. Nenhum CSV gerado.','info');
         if(motivo.trim().length<10)return toast('Justificativa da reexportação deve ter pelo menos 10 caracteres.','error');
       }
@@ -11755,8 +11794,9 @@ function PaginaPedidos({ profile }) {
       for(const nf of nfs){
         const registros=linhas.filter(l=>l.nf===nf).sort((a,b)=>a.codigo.localeCompare(b.codigo))
           .map(l=>[l.codigo,l.loja,l.produto,String(l.qtd).replace('.',','),l.operacao,l.tes]);
-        downloadCsv('TOTVS_'+nomeSeguro+'_'+lancando.data+'_NF'+nf,cabecalho,registros);
+        downloadCsv('TOTVS_'+nomeSeguro+'_'+lancando.data+'_NF'+nf+sufixoLote,cabecalho,registros);
       }
+      setReexportarTotvs(false);setPreviaTotvs(null);
       toast('CSV(s) preparados para download e registrados no histórico: '+linhas.length+' item(ns), '+nfs.length+' arquivo(s). Confirme o recebimento dos arquivos no navegador.','success');
     }catch(e){
       console.error('Falha exportação TOTVS:',e);
@@ -11809,9 +11849,11 @@ function PaginaPedidos({ profile }) {
             h('span',{style:{padding:'4px 8px',borderRadius:12,background:'#fff7ed',color:'#d97706'}},'● Aguardando: '+cls.filter(c=>statusCliente(c.id)==='contato_enviado').length),
             h('span',{style:{padding:'4px 8px',borderRadius:12,background:'#ecfdf5',color:'#059669'}},'✓ Concluídos: '+cls.filter(c=>statusCliente(c.id)==='pedido_fechado').length))),
         h('div',{style:{display:'flex',gap:8,flexWrap:'wrap'}},
-          h('button',{className:'btn btn-secondary',disabled:exportandoTotvs||!cls.length||cls.some(c=>statusCliente(c.id)!=='pedido_fechado'),
+          historicoExportacoesTotvs.length>0&&h('label',{style:{display:'flex',alignItems:'center',gap:6,fontSize:12,fontWeight:600,cursor:'pointer'},title:'Por padrão, só entram no arquivo os pedidos ainda não exportados.'},
+            h('input',{type:'checkbox',checked:reexportarTotvs,disabled:exportandoTotvs,onChange:e=>{setReexportarTotvs(e.target.checked);setPreviaTotvs(null);}}),'Incluir pedidos já exportados (reexportação)'),
+          h('button',{className:'btn btn-secondary',disabled:exportandoTotvs||!cls.length,
             onClick:()=>exportarCsvTotvs(true)},exportandoTotvs?'Conferindo TES...':'Conferir faturamento'),
-          h('button',{className:'btn btn-primary',disabled:exportandoTotvs||!previaTotvs||previaTotvs.erros.length>0||!previaTotvs.linhas.length||!cls.length||cls.some(c=>statusCliente(c.id)!=='pedido_fechado'),
+          h('button',{className:'btn btn-primary',disabled:exportandoTotvs||!previaTotvs||previaTotvs.erros.length>0||!previaTotvs.linhas.length||!cls.length,
             title:'É necessário conferir e validar a prévia antes de exportar. O sistema valida novamente ao gerar.',
             onClick:()=>exportarCsvTotvs(false)},exportandoTotvs?'Conferindo TES...':'↓ Exportar TOTVS CSV'),
           h('button', { className: 'btn btn-secondary', disabled:salvando||carregandoCliente, onClick: voltarCalendario }, '← Voltar ao calendário'))),
@@ -11824,11 +11866,12 @@ function PaginaPedidos({ profile }) {
           ?h('div',{className:'page-sub'},'Nenhuma exportação registrada para esta rota/data.')
           :h('div',{className:'table-wrap'},
             h('table',null,
-              h('thead',null,h('tr',null,...['Tentativa','Gerado em','Usuário (ID)','Itens','Arquivos preparados','Justificativa'].map(c=>h('th',{key:c},c)))),
+              h('thead',null,h('tr',null,...['Lote','Gerado em','Usuário (ID)','Pedidos','Itens','Arquivos preparados','Justificativa'].map(c=>h('th',{key:c},c)))),
               h('tbody',null,...historicoExportacoesTotvs.map(e=>h('tr',{key:e.id},
-                h('td',null,(e.tentativa===1?'Inicial':'Reexportação')+' #'+e.tentativa),
+                h('td',null,(e.tipo==='reexportacao'?'Reexportação':e.tentativa===1?'Inicial':'Lote')+' #'+e.tentativa),
                 h('td',null,new Date(e.gerado_em).toLocaleString('pt-BR')),
                 h('td',null,String(e.usuario_id||'—').slice(0,8)+'…'),
+                h('td',null,Array.isArray(e.pedidos)?e.pedidos.join(', '):'—'),
                 h('td',null,e.itens_quantidade),
                 h('td',null,Array.isArray(e.arquivos)?e.arquivos.join(' · '):'—'),
                 h('td',null,e.motivo_reexportacao||'—'))))))),
@@ -11836,7 +11879,13 @@ function PaginaPedidos({ profile }) {
       previaTotvs&&h('div',{className:'card',style:{marginBottom:14}},
         h('div',{className:'section-title'},'Prévia de Faturamento — TOTVS'),
         h('div',{className:'page-sub',style:{marginBottom:12}},
-          previaTotvs.linhas.length+' item(ns) · '+previaTotvs.nfs.length+' NF(s) · '+previaTotvs.erros.length+' pendência(s). Os códigos de TES são consultados em tempo real.'),
+          (previaTotvs.pedidosNoLote||0)+' pedido(s) neste arquivo · '+previaTotvs.linhas.length+' item(ns) · '+previaTotvs.nfs.length+' NF(s) · '+previaTotvs.erros.length+' pendência(s). Os códigos de TES são consultados em tempo real.'),
+        previaTotvs.reexportar&&h('div',{style:{padding:10,border:'1px solid var(--danger)',borderRadius:6,marginBottom:12,color:'var(--danger)',fontSize:13,fontWeight:600}},
+          'REEXPORTAÇÃO: este arquivo inclui pedidos que já foram exportados. Subir de novo no Protheus duplica o pedido. Será exigida justificativa.'),
+        !previaTotvs.reexportar&&previaTotvs.ignorados>0&&h('div',{style:{padding:10,border:'1px solid var(--border)',borderRadius:6,marginBottom:12,fontSize:13}},
+          previaTotvs.ignorados+' pedido(s) já exportado(s) em lote anterior ficaram de fora deste arquivo.'),
+        previaTotvs.clientesPendentes>0&&h('div',{style:{padding:10,border:'1px solid var(--warning)',borderRadius:6,marginBottom:12,fontSize:13}},
+          previaTotvs.clientesPendentes+' cliente(s) da rota ainda sem atendimento concluído. Os pedidos lançados depois entram em um próximo arquivo.'),
         (previaTotvs.avisosDesconto||[]).length>0&&h('div',{style:{padding:12,border:'1px solid var(--warning)',borderRadius:6,marginBottom:12}},
           h('strong',null,'Descontos para aplicar manualmente no Protheus — não incluídos no CSV'),
           h('div',{className:'page-sub',style:{marginBottom:8}},'Primeiro importe o CSV no Protheus, aplique o desconto manualmente e só então confirme abaixo.'),
@@ -11880,6 +11929,7 @@ function PaginaPedidos({ profile }) {
                h('span',{style:{fontSize:13,flex:1,minWidth:0,overflowWrap:'anywhere'}},
                  identificacaoCliente(c),
                  mostrarFantasia && h('span',{style:{display:'block',marginTop:2,fontSize:12,fontWeight:400}},fantasia)),
+               exportacaoDoPedido(pedidosRotaDia[c.id])&&h('span',{title:'Pedido '+pedidosRotaDia[c.id]+' já exportado para o TOTVS',style:{fontSize:10,fontWeight:700,padding:'2px 6px',borderRadius:10,background:'#dbeafe',color:'#1d4ed8',marginLeft:6,whiteSpace:'nowrap'}},'TOTVS ✓'),
                h('span',{style:{fontSize:16,fontWeight:800,color:st.cor,marginLeft:6}},st.icon));
           })),
 
@@ -11903,6 +11953,9 @@ function PaginaPedidos({ profile }) {
                       h('option',{value:'sem_contato'},'○ Sem Contato'),
                       h('option',{value:'contato_enviado'},'● Contato Enviado'),
                       h('option',{value:'pedido_fechado'},'✓ Concluído (com/sem pedido)'))),
+                  (()=>{const ex=exportacaoDoPedido(pedidoEditandoCodigo);return ex&&h('div',{
+                    style:{marginTop:10,padding:'8px 12px',background:'#fef2f2',border:'1px solid #fca5a5',borderRadius:'var(--radius-sm)',fontSize:12,color:'#b91c1c',fontWeight:600}
+                  },'Pedido '+pedidoEditandoCodigo+' já exportado para o TOTVS em '+new Date(ex.gerado_em).toLocaleString('pt-BR')+'. Alterações feitas agora não vão para o Protheus sozinhas: ajuste o pedido lá ou reexporte com justificativa.');})(),
                   clienteAtivo.acordo_comercial && h('div', {
                     style: { marginTop: 10, padding: '8px 12px', background: 'var(--warning-bg)', borderRadius: 'var(--radius-sm)', fontSize: 12, color: 'var(--warning)' }
                   }, '\uD83D\uDCCB Acordo: ' + clienteAtivo.acordo_comercial),
@@ -11913,7 +11966,9 @@ function PaginaPedidos({ profile }) {
                         [1,2,3,4,5].map(n => h('option', { key: n, value: n }, n)))),
                     h('span',{className:'badge badge-blue'},'Distribua os itens entre '+totalNfs+' NF(s)'),
                      h('label',null,'Operação padrão ',h('select',{className:'form-select',value:operacaoPedido,disabled:itens.some(it=>it.solicitacao_bonificacao_id),onChange:e=>{const op=e.target.value;setOperacaoPedido(op);setItens(prev=>prev.map(it=>({...it,codigo_operacao:it.tipo_item==='bonificacao'?'04':op})));}},...[['01','01 · Venda'],['02','02 · Amostra grátis'],['03','03 · Troca']].map(([op,nome])=>h('option',{key:op,value:op},nome)))),
-                    Object.keys(tabelaPrecoCliente).length > 0 && h('span', { className: 'badge badge-green', title: 'Preços preenchidos automaticamente pela tabela vinculada' }, '\uD83D\uDCB2 Tabela de preço ativa'))),
+                    Object.keys(tabelaPrecoCliente).length > 0 && h('span', { className: 'badge badge-green', title: 'Preços preenchidos automaticamente pela tabela vinculada' }, '\uD83D\uDCB2 Tabela de preço ativa'),
+                    !clienteAtivo.tabela_preco_id && h('span', { className: 'badge badge-red', title: 'Vincule a tabela de preço no cadastro do cliente. Sem ela, o preço vem do último pedido do mesmo produto ou precisa ser digitado.' }, 'Cliente sem tabela de preço vinculada'),
+                    clienteAtivo.tabela_preco_id && Object.keys(tabelaPrecoCliente).length === 0 && h('span', { className: 'badge badge-red', title: 'A tabela vinculada ao cliente está cadastrada sem nenhum item. Importe os preços (DA1) em Administração → Importações.' }, 'Tabela de preço do cliente está sem itens — preços não serão preenchidos'))),
 
                 !saldoBonificacaoDisponivel&&h(React.Fragment,null,
                 diagnosticoBonificacoesLegado && (diagnosticoBonificacoesLegado.erro ||
