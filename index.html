@@ -11978,6 +11978,43 @@ function PaginaPedidos({ profile }) {
 
   // ---- modal novo pedido (data + rota) ----
   function abrirModalNovo() { setNovoRota(''); setNovoData(hojeStr); setModalNovo(true); }
+  // Ir direto a um pedido pelo código: abre a rota/data do pedido e já seleciona o cliente.
+  const [buscaPedido,setBuscaPedido]=useState('');
+  const [buscandoPedido,setBuscandoPedido]=useState(false);
+  const [pedidoParaAbrir,setPedidoParaAbrir]=useState(null); // { rota_id, data, cliente_id, codigo }
+  async function irParaPedido(){
+    if(buscandoPedido)return;
+    let codigo=String(buscaPedido||'').trim().toUpperCase().replace(/\s+/g,'');
+    if(!codigo)return toast('Informe o código do pedido.','error');
+    if(/^\d+$/.test(codigo))codigo='PED-'+codigo.padStart(6,'0');
+    else if(/^PED\d+$/.test(codigo))codigo='PED-'+codigo.slice(3).padStart(6,'0');
+    setBuscandoPedido(true);
+    try{
+      const {data:ped,error}=await sb.from('pedidos').select('id,codigo,rota_id,cliente_id,data_pedido,clientes(razao_social,codigo_totvs)')
+        .eq('codigo',codigo).limit(1).maybeSingle();
+      if(error)throw error;
+      if(!ped)return toast('Pedido '+codigo+' não encontrado (ou fora da sua visibilidade).','error');
+      const dataBr=String(ped.data_pedido||'').split('-').reverse().join('/');
+      const quem=[ped.clientes&&ped.clientes.codigo_totvs,ped.clientes&&ped.clientes.razao_social].filter(Boolean).join(' — ')||'cliente não identificado';
+      if(!ped.rota_id)return toast('O pedido '+ped.codigo+' ('+quem+', '+dataBr+') não está vinculado a nenhuma rota, por isso não há tela de rota para abrir.','error');
+      if(!(rotas||[]).some(r=>r.id===ped.rota_id))return toast('O pedido '+ped.codigo+' ('+quem+', '+dataBr+') pertence a uma rota inativa.','error');
+      const {data:recente}=await sb.from('pedidos').select('id,codigo').eq('cliente_id',ped.cliente_id).eq('rota_id',ped.rota_id).eq('data_pedido',ped.data_pedido)
+        .order('created_at',{ascending:false}).limit(1).maybeSingle();
+      if(recente&&recente.id!==ped.id)toast('Este cliente tem um pedido mais recente na mesma rota e data ('+(recente.codigo||'sem código')+'). A tela abre o mais recente.','error');
+      setPedidoParaAbrir({rota_id:ped.rota_id,data:ped.data_pedido,cliente_id:ped.cliente_id,codigo:ped.codigo});
+      setBuscaPedido('');
+      await abrirLancamento(ped.rota_id,ped.data_pedido);
+    }catch(err){toast('Não foi possível localizar o pedido: '+(err.message||err),'error');setPedidoParaAbrir(null);}
+    finally{setBuscandoPedido(false);}
+  }
+  useEffect(()=>{
+    const alvo=pedidoParaAbrir;
+    if(!alvo||!lancando||lancando.rota.id!==alvo.rota_id||lancando.data!==alvo.data)return;
+    setPedidoParaAbrir(null);
+    const cli=(lancando.clientesRota||[]).find(c=>c.id===alvo.cliente_id);
+    if(!cli)return toast('A rota foi aberta, mas o cliente do pedido '+alvo.codigo+' não está mais vinculado a ela.','error');
+    selecionarCliente(cli);
+  },[lancando,pedidoParaAbrir]);
   function confirmarNovo() {
     if (!novoRota || !novoData) return toast('Selecione rota e data.', 'error');
     setModalNovo(false);
@@ -12387,7 +12424,11 @@ function PaginaPedidos({ profile }) {
       h('div', null,
         h('div', { className: 'page-title' }, 'Pedidos'),
         h('div', { className: 'page-sub' }, 'Calendário de rotas · clique numa célula para ver/lançar pedidos')),
-      h('div', { style: { display: 'flex', gap: 8, alignItems: 'center' } },
+      h('div', { style: { display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', justifyContent: 'flex-end' } },
+        h('input', { className: 'form-input', style: { width: 170 }, placeholder: 'Código do pedido', 'aria-label': 'Código do pedido', value: buscaPedido, disabled: buscandoPedido,
+          onChange: e => setBuscaPedido(e.target.value), onKeyDown: e => { if (e.key === 'Enter') irParaPedido(); } }),
+        h('button', { className: 'btn btn-secondary btn-sm', disabled: buscandoPedido || !String(buscaPedido).trim(), onClick: irParaPedido,
+          title: 'Abre a rota do pedido com o pedido já aberto' }, buscandoPedido ? 'Buscando...' : 'Abrir pedido'),
         h('button', { className: 'btn btn-secondary btn-sm', onClick: () => setSemanaOffset(o => o - 1) }, '← Anterior'),
         h('button', { className: 'btn btn-secondary btn-sm', onClick: () => setSemanaOffset(0) }, 'Hoje'),
         h('button', { className: 'btn btn-secondary btn-sm', onClick: () => setSemanaOffset(o => o + 1) }, 'Próxima →'),
