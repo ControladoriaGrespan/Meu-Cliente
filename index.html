@@ -669,6 +669,7 @@ function menuForModulo(modulo, papel, papelReal=papel) {
     {id:'pedidos',label:'Pedidos',icon:'▤'},{id:'rotas',label:'Rotas',icon:'⚙'},
     {id:'clientes',label:'Clientes',icon:'☺'},{id:'solicitacoes',label:'Solicitações',icon:'⚒'},
     {id:'pendencias',label:'Pendências',icon:'⚑'},{id:'fichas',label:'Fichas',icon:'≡'},
+    {id:'relatorios_adm_vendas',label:'Relatórios',icon:'▤'},
     ...(papel==='gestao_adm_vendas'?[{id:'usuarios_gestao',label:'Usuários',icon:'⚙'}]:[])];
   if(modulo==='financeiro') return [{id:'pendencias',label:'Pendências',icon:'⚑'},{id:'analise_viabilidade',label:'Análise de Viabilidade',icon:'▥'},{id:'fichas',label:'Fichas',icon:'≡'}];
   if(modulo==='manutencao') return [{id:'pendencias',label:'Pendências',icon:'⚑'},{id:'entregas_equipamentos',label:'Entregas e Rotas',icon:'⌖'},{id:'cadastro_caminhoes',label:'Cadastro',icon:'▤'}];
@@ -6983,6 +6984,162 @@ function exportarRelatorioXlsx(nome, colunas, registros){
   XLSX.writeFile(wb,nome+'.xlsx');
 }
 const formatarDataRelatorio=v=>v?new Date(v).toLocaleString('pt-BR'):'';
+
+// =====================================================================
+// PAGINA: RELATÓRIOS — ADMINISTRAÇÃO DE VENDAS
+// =====================================================================
+const STATUS_BONIFICACAO_RELATORIO={aberta:'Em aprovação',aprovada:'Aprovada (aguardando pedido)',concluida:'Concluída',reprovada:'Reprovada',cancelada:'Cancelada'};
+const ETAPAS_BONIFICACAO_RELATORIO={vendedor:'Vendedor',supervisor:'Supervisor',coordenador:'Coordenador',gestao_adm_vendas:'Gestão de Adm. de Vendas',financeiro:'Financeiro',diretoria:'Diretoria',manutencao:'Manutenção'};
+const COLUNAS_RESUMO_BONIFICACOES=['Mês','Cód. cliente','Cliente','Nome fantasia','Vendedor','Supervisor','Coordenador','Cód. produto','Produto','Unidade','Solicitações',
+  'Qtde solicitada','Valor solicitado (R$)','Qtde concluída','Valor concluído (R$)','Qtde aprovada aguardando pedido','Valor aprovado aguardando pedido (R$)',
+  'Qtde em aprovação','Valor em aprovação (R$)','Qtde reprovada/cancelada','Valor reprovado/cancelado (R$)'];
+const COLUNAS_MOVIMENTOS_BONIFICACOES=['Solicitação','Data e hora','Movimento','Etapa','Responsável','Função do responsável','Observação','Situação atual','Modalidade',
+  'Cód. cliente','Cliente','Nome fantasia','Vendedor','Supervisor','Coordenador','Cód. produto','Produto','Unidade','Quantidade bonificada','Tabela de preço',
+  'Preço unitário (R$)','Valor bonificado (R$)','Pedido'];
+// 'AAAA-MM-DD HH:MM:SS' (horário de Brasília, vindo do banco) -> número de data do Excel
+function serialExcelRelatorio(txt){
+  const m=/^(\d{4})-(\d\d)-(\d\d) (\d\d):(\d\d):(\d\d)/.exec(txt||'');
+  return m?Date.UTC(+m[1],+m[2]-1,+m[3],+m[4],+m[5],+m[6])/86400000+25569:null;
+}
+function montarRelatorioBonificacoes(sols){
+  const c2=n=>Math.round(n*100)/100;
+  const grupos=new Map();const movimentos=[];
+  const totais={solicitacoes:(sols||[]).length,solicitado:0,concluido:0,aprovado:0,aberto:0,recusado:0,semPreco:0};
+  (sols||[]).forEach(s=>{
+    const mes=String(s.criada_em||'').slice(0,7);
+    const faixa=s.status==='concluida'?'concluido':s.status==='aprovada'?'aprovado':s.status==='aberta'?'aberto':'recusado';
+    (s.itens||[]).forEach(it=>{
+      const qtd=Number(it.quantidade)||0;
+      const preco=it.preco==null?null:Number(it.preco);
+      const valor=preco==null?null:c2(qtd*preco);
+      if(preco==null)totais.semPreco++;
+      totais.solicitado+=valor||0;totais[faixa]+=valor||0;
+      const chave=[mes,s.cliente_codigo,s.cliente,it.produto_codigo].join('|');
+      let g=grupos.get(chave);
+      if(!g){g={mes,s,it,cods:new Set(),q:{solicitado:0,concluido:0,aprovado:0,aberto:0,recusado:0},v:{solicitado:0,concluido:0,aprovado:0,aberto:0,recusado:0}};grupos.set(chave,g);}
+      g.cods.add(s.codigo);g.q.solicitado+=qtd;g.v.solicitado+=valor||0;g.q[faixa]+=qtd;g.v[faixa]+=valor||0;
+      (s.movimentos||[]).forEach(m=>movimentos.push({ordem:[m.quando||'',s.codigo||''].join('|'),linha:[
+        s.codigo||'',serialExcelRelatorio(m.quando)??'',m.movimento||'',ETAPAS_BONIFICACAO_RELATORIO[m.etapa]||m.etapa||'',m.quem||'',
+        ROLE_LABELS[m.papel]||m.papel||'',m.observacao||'',STATUS_BONIFICACAO_RELATORIO[s.status]||s.status||'',
+        s.modalidade==='desconto'?'Desconto no pedido':s.modalidade==='acrescimo'?'Acréscimo ao pedido':(s.modalidade||''),
+        s.cliente_codigo||'',s.cliente||'',s.nome_fantasia||'',s.vendedor||'',s.supervisor||'',s.coordenador||'',
+        it.produto_codigo||'',it.produto||'',it.unidade||'',qtd,s.tabela||'',preco??'',valor??'',s.pedido||'']}));
+    });
+  });
+  const resumo=[...grupos.values()].sort((a,b)=>a.mes.localeCompare(b.mes)||String(a.s.cliente||'').localeCompare(String(b.s.cliente||''))||String(a.it.produto_codigo||'').localeCompare(String(b.it.produto_codigo||'')))
+    .map(g=>[g.mes.split('-').reverse().join('/'),g.s.cliente_codigo||'',g.s.cliente||'',g.s.nome_fantasia||'',g.s.vendedor||'',g.s.supervisor||'',g.s.coordenador||'',
+      g.it.produto_codigo||'',g.it.produto||'',g.it.unidade||'',g.cods.size,
+      g.q.solicitado,c2(g.v.solicitado),g.q.concluido,c2(g.v.concluido),g.q.aprovado,c2(g.v.aprovado),g.q.aberto,c2(g.v.aberto),g.q.recusado,c2(g.v.recusado)]);
+  movimentos.sort((a,b)=>a.ordem.localeCompare(b.ordem));
+  ['solicitado','concluido','aprovado','aberto','recusado'].forEach(k=>totais[k]=c2(totais[k]));
+  return {resumo,movimentos:movimentos.map(m=>m.linha),totais};
+}
+function exportarBonificacoesXlsx(rel,nome){
+  if(!window.XLSX)throw Error('Biblioteca de Excel indisponível.');
+  const wb=XLSX.utils.book_new();
+  const aba=(titulo,colunas,linhas,colsValor,colData)=>{
+    const ws=XLSX.utils.aoa_to_sheet([colunas,...linhas]);
+    ws['!cols']=colunas.map((c,i)=>({wch:Math.min(48,Math.max(12,c.length+2,...linhas.slice(0,200).map(r=>String(r[i]??'').length+2)))}));
+    ws['!autofilter']={ref:XLSX.utils.encode_range({s:{r:0,c:0},e:{r:Math.max(0,linhas.length),c:colunas.length-1}})};
+    linhas.forEach((_,r)=>{
+      colsValor.forEach(c=>{const cel=ws[XLSX.utils.encode_cell({r:r+1,c})];if(cel&&cel.t==='n')cel.z='#,##0.00';});
+      if(colData!=null){const cel=ws[XLSX.utils.encode_cell({r:r+1,c:colData})];if(cel&&cel.t==='n')cel.z='dd/mm/yyyy hh:mm:ss';}
+    });
+    XLSX.utils.book_append_sheet(wb,ws,titulo);
+  };
+  aba('Resumo',COLUNAS_RESUMO_BONIFICACOES,rel.resumo,[12,14,16,18,20],null);
+  aba('Movimentação',COLUNAS_MOVIMENTOS_BONIFICACOES,rel.movimentos,[20,21],1);
+  XLSX.writeFile(wb,nome+'.xlsx');
+}
+function RelatorioBonificacoes({onVoltar}){
+  const toast=useToast();
+  const vazio={inicio:'',fim:'',coordenador:'',supervisor:'',vendedor:''};
+  const [filtros,setFiltros]=useState(vazio);
+  const [opcoes,setOpcoes]=useState({vendedores:[],supervisores:[],coordenadores:[]});
+  const [rel,setRel]=useState(null);
+  const [carregando,setCarregando]=useState(false);
+  const [erro,setErro]=useState('');
+  async function consultar(f){
+    if(f.inicio&&f.fim&&f.fim<f.inicio)throw Error('A data final não pode ser anterior à data inicial.');
+    const {data,error}=await sb.rpc('mc_relatorio_bonificacoes',{p_inicio:f.inicio||null,p_fim:f.fim||null,
+      p_vendedor:f.vendedor||null,p_supervisor:f.supervisor||null,p_coordenador:f.coordenador||null});
+    if(error)throw error;
+    if(data?.opcoes)setOpcoes(data.opcoes);
+    const montado=montarRelatorioBonificacoes(data?.solicitacoes||[]);
+    setRel(montado);
+    return montado;
+  }
+  async function gerar(exportar){
+    if(carregando)return;
+    setCarregando(true);setErro('');
+    try{
+      const montado=await consultar(filtros);
+      if(exportar){
+        if(!montado.movimentos.length)return toast('Nenhuma bonificação encontrada com esses filtros.','error');
+        const periodo=(filtros.inicio||'inicio')+'_a_'+(filtros.fim||new Date().toISOString().slice(0,10));
+        exportarBonificacoesXlsx(montado,'grespan_bonificacoes_'+periodo);
+        toast('Arquivo Excel gerado.','success');
+      }
+    }catch(e){setErro(e.message||String(e));toast(e.message||String(e),'error');}
+    finally{setCarregando(false);}
+  }
+  useEffect(()=>{gerar(false);},[]);
+  const supervisores=opcoes.supervisores.filter(u=>!filtros.coordenador||u.coordenador_id===filtros.coordenador);
+  const vendedores=opcoes.vendedores.filter(u=>(!filtros.coordenador||u.coordenador_id===filtros.coordenador)&&(!filtros.supervisor||u.supervisor_id===filtros.supervisor));
+  const sel=(campo,lista,rotulo,limpar)=>h(Campo,{label:rotulo},h('select',{className:'form-select',value:filtros[campo],
+    onChange:e=>setFiltros(f=>({...f,...limpar,[campo]:e.target.value}))},
+    h('option',{value:''},'Todos'),lista.map(u=>h('option',{key:u.id,value:u.id},u.nome))));
+  const t=rel?.totais;
+  const previa=(rel?.resumo||[]).slice(0,200);
+  return h('div',null,
+    h('div',{className:'page-head'},
+      h('div',null,h('div',{className:'page-title'},'Relatório de Bonificações'),
+        h('div',{className:'page-sub'},'Solicitações de bonificação por cliente, produto e mês, com toda a movimentação de aprovação.')),
+      h('button',{className:'btn btn-secondary',onClick:onVoltar},'← Relatórios')),
+    h('div',{className:'card',style:{marginBottom:14}},
+      h('div',{style:{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(min(100%,190px),1fr))',gap:12,alignItems:'end'}},
+        h(Campo,{label:'Período — de'},h('input',{type:'date',className:'form-input',value:filtros.inicio,onChange:e=>setFiltros(f=>({...f,inicio:e.target.value}))})),
+        h(Campo,{label:'Período — até'},h('input',{type:'date',className:'form-input',value:filtros.fim,onChange:e=>setFiltros(f=>({...f,fim:e.target.value}))})),
+        sel('coordenador',opcoes.coordenadores,'Coordenador',{supervisor:'',vendedor:''}),
+        sel('supervisor',supervisores,'Supervisor',{vendedor:''}),
+        sel('vendedor',vendedores,'Vendedor',{})),
+      h('div',{className:'page-sub',style:{margin:'10px 0'}},'Sem filtro, o relatório traz tudo. O período considera a data em que a solicitação foi aberta; vendedor, supervisor e coordenador são os da carteira atual do cliente.'),
+      h('div',{style:{display:'flex',gap:8,flexWrap:'wrap'}},
+        h('button',{className:'btn btn-secondary',disabled:carregando,onClick:()=>gerar(false)},carregando?'Carregando…':'Atualizar prévia'),
+        h('button',{className:'btn btn-primary',disabled:carregando,onClick:()=>gerar(true)},'↓ Exportar Excel'),
+        h('button',{className:'btn btn-secondary',disabled:carregando,onClick:()=>setFiltros(vazio)},'Limpar filtros'))),
+    erro&&h('div',{className:'card',role:'alert',style:{marginBottom:14}},'Não foi possível gerar o relatório: '+erro),
+    t&&h('div',{className:'card',style:{marginBottom:14,display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(min(100%,170px),1fr))',gap:12}},
+      [['Solicitações',t.solicitacoes],['Valor solicitado',fmtMoeda(t.solicitado)],['Concluído',fmtMoeda(t.concluido)],
+       ['Aprovado aguardando pedido',fmtMoeda(t.aprovado)],['Em aprovação',fmtMoeda(t.aberto)],['Reprovado/cancelado',fmtMoeda(t.recusado)]]
+        .map(([rotulo,valor])=>h('div',{key:rotulo},h('div',{style:{fontSize:12,color:'var(--text-muted)'}},rotulo),h('div',{style:{fontWeight:700,fontSize:17}},valor)))),
+    t&&t.semPreco>0&&h('div',{className:'card',style:{marginBottom:14,border:'1px solid #e3a83d'}},
+      t.semPreco+' item(ns) sem preço na tabela do cliente: o valor fica em branco no Excel.'),
+    rel&&h('div',{className:'card'},
+      h('div',{className:'section-title'},'Prévia do resumo por cliente, produto e mês'),
+      !rel.resumo.length?h('div',{className:'empty-state'},'Nenhuma bonificação encontrada com esses filtros.')
+      :h('div',{className:'table-wrap',style:{overflow:'auto',maxHeight:460}},
+        h('table',{className:'data-table'},
+          h('thead',null,h('tr',null,['Mês','Cliente','Produto','Un.','Qtde solicitada','Valor solicitado','Valor concluído'].map(c=>h('th',{key:c},c)))),
+          h('tbody',null,previa.map((r,i)=>h('tr',{key:i},
+            h('td',null,r[0]),h('td',null,[r[1],r[2]].filter(Boolean).join(' — ')),h('td',null,[r[7],r[8]].filter(Boolean).join(' — ')),h('td',null,r[9]),
+            h('td',null,Number(r[11]).toLocaleString('pt-BR')),h('td',null,fmtMoeda(r[12])),h('td',null,fmtMoeda(r[14]))))))),
+      rel.resumo.length>previa.length&&h('div',{className:'page-sub',style:{marginTop:8}},'Mostrando '+previa.length+' de '+rel.resumo.length+' linhas. O Excel traz todas.')));
+}
+function PaginaRelatoriosAdmVendas({profile}){
+  const [aberto,setAberto]=useState('');
+  if(!['adm_vendas','gestao_adm_vendas','admin'].includes(profile.papel))return h('div',{className:'card'},'Acesso restrito à Administração de Vendas.');
+  if(aberto==='bonificacoes')return h(RelatorioBonificacoes,{onVoltar:()=>setAberto('')});
+  const relatorios=[{id:'bonificacoes',titulo:'Bonificações',descricao:'Resumo por cliente, produto e mês e toda a movimentação das solicitações (abertura, aprovações, reprovações, pedido e conclusão), em Excel.'}];
+  return h('div',null,
+    h('div',{className:'page-head'},h('div',null,h('div',{className:'page-title'},'Relatórios'),
+      h('div',{className:'page-sub'},'Administração de Vendas · escolha um relatório para abrir.'))),
+    h('div',{style:{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(min(100%,280px),1fr))',gap:14}},
+      relatorios.map(r=>h('button',{key:r.id,className:'card',onClick:()=>setAberto(r.id),
+        style:{textAlign:'left',cursor:'pointer',font:'inherit',color:'inherit',display:'grid',gap:6}},
+        h('b',{style:{fontSize:16}},r.titulo),h('span',{className:'page-sub'},r.descricao),
+        h('span',{style:{fontWeight:700,color:'var(--primary,#e8321f)'}},'Abrir relatório →')))));
+}
 
 function PaginaAuditoriaAcessos({profile}){
   const toast=useToast();
@@ -13836,6 +13993,7 @@ function App() {
   else if (paginaAtual === 'clientes_visita_tecnica') conteudo = h(ClientesVisitaTecnica,{profile,visao});
   else if (paginaAtual === 'relatorios_visitas') conteudo = h(PaginaRelatoriosVisitas,{profile,visao});
   else if (paginaAtual === 'relatorios_admin') conteudo = h(PaginaRelatoriosAdmin,{profile});
+  else if (paginaAtual === 'relatorios_adm_vendas') conteudo = h(PaginaRelatoriosAdmVendas,{profile});
   else if (paginaAtual === 'importacao') conteudo = h(PaginaImportacao, { profile });
   else if (paginaAtual === 'config_modulos') conteudo = h(PaginaConfiguracaoModulos,{onUsuarios:()=>setPagina('administracao')});
   else if (paginaAtual === 'administracao') conteudo = h(PaginaAdmin, { profile });
