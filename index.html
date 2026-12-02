@@ -6213,8 +6213,10 @@ function ModalNovaSolicitacao({ profile, visao, modulo, onClose, onCriada }) {
 function IndicadoresSolicitacao({info,onAbrir}) {
   if(info===undefined)return h('div',{style:{fontSize:12,color:'var(--text-muted)'}},'Carregando indicadores fiscais…');
   if(info===null)return h('div',{style:{fontSize:12,color:'var(--text-muted)'}},'Indicadores fiscais indisponíveis.');
-  const meses=Number(info.meses||0);
-  if(!meses)return h('div',{style:{fontSize:12,color:'var(--text-muted)'}},'Ainda não há meses de NF importados.');
+  // meses = meses em que o cliente teve NF emitida; meses_importados = cobertura total das NF importadas.
+  const meses=Number(info.meses||0),importados=info.meses_importados==null?null:Number(info.meses_importados);
+  if(!meses)return h('div',{style:{fontSize:12,color:'var(--text-muted)'}},
+    importados?'Cliente sem NF emitida nos '+importados+' meses importados.':'Ainda não há meses de NF importados.');
   const rs=Number(info.vendas_rs||0)-Number(info.bonificacoes_rs||0);
   const kg=info.vendas_kg===null||info.bonificacoes_kg===null?null:Number(info.vendas_kg)-Number(info.bonificacoes_kg);
   const kpi=(nome,valor,legenda)=>h('div',{style:{flex:'1 1 180px'}},
@@ -6222,7 +6224,7 @@ function IndicadoresSolicitacao({info,onAbrir}) {
     h('div',{style:{fontWeight:700,fontSize:14,marginTop:3}},valor),
     h('div',{style:{fontSize:10,color:'var(--text-muted)',marginTop:3}},legenda));
   return h('div',{style:{display:'flex',gap:12,flexWrap:'wrap',padding:12,border:'1px solid var(--border)',borderRadius:8,margin:'10px 0'}},
-    kpi('Consumo líquido/mês',fmtMoeda(rs)+' · '+(kg===null?'Kg indisponível':fmtNum(kg)+' kg'),'Venda − bonificação / '+meses+' meses'),
+    kpi('Consumo líquido/mês',fmtMoeda(rs)+' · '+(kg===null?'Kg indisponível':fmtNum(kg)+' kg'),'Venda − bonificação / '+meses+(meses===1?' mês':' meses')+' com NF do cliente'+(importados?' (de '+importados+' importados)':'')),
     kpi('Preço kg francês',info.preco_kg_frances==null?'Não cadastrado':fmtMoeda(info.preco_kg_frances),
       info.preco_kg_frances==null?'Sem tabela de preço e sem venda de francês nas NF'
         :({tabela:'Tabela de preço do cliente',nf_10000122:'Média das NF de venda (SKU 10000122)',nf_outros:'Média das NF de venda (outros SKUs de francês)'})[info.preco_kg_frances_origem]||'Tabela de preço ou NF de venda'),
