@@ -669,7 +669,7 @@ function menuForModulo(modulo, papel, papelReal=papel) {
     {id:'pedidos',label:'Pedidos',icon:'▤'},{id:'rotas',label:'Rotas',icon:'⚙'},
     {id:'clientes',label:'Clientes',icon:'☺'},{id:'solicitacoes',label:'Solicitações',icon:'⚒'},
     {id:'pendencias',label:'Pendências',icon:'⚑'},{id:'fichas',label:'Fichas',icon:'≡'},
-    {id:'relatorios_adm_vendas',label:'Relatórios',icon:'▤'},
+    {id:'relatorios_adm_vendas',label:'Relatórios',icon:'▤',filhos:[{id:'relatorio_bonificacoes',label:'Bonificações'}]},
     ...(papel==='gestao_adm_vendas'?[{id:'usuarios_gestao',label:'Usuários',icon:'⚙'}]:[])];
   if(modulo==='financeiro') return [{id:'pendencias',label:'Pendências',icon:'⚑'},{id:'analise_viabilidade',label:'Análise de Viabilidade',icon:'▥'},{id:'fichas',label:'Fichas',icon:'≡'}];
   if(modulo==='manutencao') return [{id:'pendencias',label:'Pendências',icon:'⚑'},{id:'entregas_equipamentos',label:'Entregas e Rotas',icon:'⌖'},{id:'cadastro_caminhoes',label:'Cadastro',icon:'▤'}];
@@ -1256,6 +1256,8 @@ function Login({ onLogged }) {
 // =====================================================================
 function Sidebar({ profile, visao, modulo, pagina, onNavigate, onVoltarModulos, open, collapsed, onToggleCollapse, onClose, contadorPendencias, onLogout, tema, onToggleTema }) {
   const itens = menuForModulo(modulo, visao, profile.papel);
+  // Itens com subitens (ex.: Relatórios) abrem e fecham no próprio menu.
+  const [gruposAbertos, setGruposAbertos] = useState({});
   return h('div', { className: `sidebar ${open ? 'open' : ''} ${collapsed ? 'collapsed' : ''}` },
     h('div', { className: 'sidebar-header', style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between' } },
       !collapsed && h('div', { className: 'sidebar-logo', style: { display:'flex', flexDirection:'column', alignItems:'flex-start', gap:6 } },
@@ -1273,15 +1275,32 @@ function Sidebar({ profile, visao, modulo, pagina, onNavigate, onVoltarModulos, 
       h('div',null,MODULOS[modulo] ? MODULOS[modulo].label.toUpperCase() : ROLE_LABELS[visao]),
       h('div',{style:{marginTop:7,cursor:'pointer',fontSize:10,color:'var(--accent)',fontWeight:800},onClick:onVoltarModulos},'← TROCAR MÓDULO')),
     h('div', { className: 'sidebar-nav' },
-      itens.map(item => h('div', {
-        key: item.id,
-        className: `nav-item ${pagina === item.id ? 'active' : ''}`,
-        title: collapsed ? item.label : '',
-        onClick: () => { onNavigate(item.id); onClose(); }
-      },
-        h('span', { className: 'nav-icon' }, item.icon),
-        !collapsed && h('span', { className: 'nav-label' }, item.label),
-        !collapsed && item.id === 'pendencias' && contadorPendencias > 0 && h('span', { className: 'nav-badge' }, contadorPendencias)))),
+      itens.map(item => {
+        const filhos = item.filhos || [];
+        const filhoAtivo = filhos.some(f => f.id === pagina);
+        const expandido = filhos.length > 0 && !collapsed && (gruposAbertos[item.id] ?? filhoAtivo);
+        return h(React.Fragment, { key: item.id },
+          h('div', {
+            className: `nav-item ${pagina === item.id || (filhoAtivo && !expandido) ? 'active' : ''}`,
+            title: collapsed ? item.label : '',
+            'aria-expanded': filhos.length ? expandido : undefined,
+            onClick: () => {
+              // Com o menu recolhido não há onde mostrar os subitens: abre a página com a lista.
+              if (filhos.length && !collapsed) return setGruposAbertos(a => ({ ...a, [item.id]: !(a[item.id] ?? filhoAtivo) }));
+              onNavigate(item.id); onClose();
+            }
+          },
+            h('span', { className: 'nav-icon' }, item.icon),
+            !collapsed && h('span', { className: 'nav-label' }, item.label),
+            !collapsed && filhos.length > 0 && h('span', { style: { marginLeft: 'auto', fontSize: 11 } }, expandido ? '▾' : '▸'),
+            !collapsed && item.id === 'pendencias' && contadorPendencias > 0 && h('span', { className: 'nav-badge' }, contadorPendencias)),
+          expandido && filhos.map(f => h('div', {
+            key: f.id,
+            className: `nav-item ${pagina === f.id ? 'active' : ''}`,
+            style: { paddingLeft: 42, fontSize: 13 },
+            onClick: () => { onNavigate(f.id); onClose(); }
+          }, h('span', { className: 'nav-label' }, f.label))));
+      })),
     h('div', { className: 'sidebar-footer' },
       h('div', {
         className: 'user-info',
@@ -7051,7 +7070,7 @@ function exportarBonificacoesXlsx(rel,nome){
   aba('Movimentação',COLUNAS_MOVIMENTOS_BONIFICACOES,rel.movimentos,[20,21],1);
   XLSX.writeFile(wb,nome+'.xlsx');
 }
-function RelatorioBonificacoes({onVoltar}){
+function RelatorioBonificacoes(){
   const toast=useToast();
   const vazio={inicio:'',fim:'',coordenador:'',supervisor:'',vendedor:''};
   const [filtros,setFiltros]=useState(vazio);
@@ -7094,8 +7113,7 @@ function RelatorioBonificacoes({onVoltar}){
   return h('div',null,
     h('div',{className:'page-head'},
       h('div',null,h('div',{className:'page-title'},'Relatório de Bonificações'),
-        h('div',{className:'page-sub'},'Solicitações de bonificação por cliente, produto e mês, com toda a movimentação de aprovação.')),
-      h('button',{className:'btn btn-secondary',onClick:onVoltar},'← Relatórios')),
+        h('div',{className:'page-sub'},'Solicitações de bonificação por cliente, produto e mês, com toda a movimentação de aprovação.'))),
     h('div',{className:'card',style:{marginBottom:14}},
       h('div',{style:{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(min(100%,190px),1fr))',gap:12,alignItems:'end'}},
         h(Campo,{label:'Período — de'},h('input',{type:'date',className:'form-input',value:filtros.inicio,onChange:e=>setFiltros(f=>({...f,inicio:e.target.value}))})),
@@ -7126,16 +7144,15 @@ function RelatorioBonificacoes({onVoltar}){
             h('td',null,Number(r[11]).toLocaleString('pt-BR')),h('td',null,fmtMoeda(r[12])),h('td',null,fmtMoeda(r[14]))))))),
       rel.resumo.length>previa.length&&h('div',{className:'page-sub',style:{marginTop:8}},'Mostrando '+previa.length+' de '+rel.resumo.length+' linhas. O Excel traz todas.')));
 }
-function PaginaRelatoriosAdmVendas({profile}){
-  const [aberto,setAberto]=useState('');
+function PaginaRelatoriosAdmVendas({profile,relatorio,onAbrir}){
   if(!['adm_vendas','gestao_adm_vendas','admin'].includes(profile.papel))return h('div',{className:'card'},'Acesso restrito à Administração de Vendas.');
-  if(aberto==='bonificacoes')return h(RelatorioBonificacoes,{onVoltar:()=>setAberto('')});
-  const relatorios=[{id:'bonificacoes',titulo:'Bonificações',descricao:'Resumo por cliente, produto e mês e toda a movimentação das solicitações (abertura, aprovações, reprovações, pedido e conclusão), em Excel.'}];
+  if(relatorio==='bonificacoes')return h(RelatorioBonificacoes);
+  const relatorios=[{id:'relatorio_bonificacoes',titulo:'Bonificações',descricao:'Resumo por cliente, produto e mês e toda a movimentação das solicitações (abertura, aprovações, reprovações, pedido e conclusão), em Excel.'}];
   return h('div',null,
     h('div',{className:'page-head'},h('div',null,h('div',{className:'page-title'},'Relatórios'),
       h('div',{className:'page-sub'},'Administração de Vendas · escolha um relatório para abrir.'))),
     h('div',{style:{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(min(100%,280px),1fr))',gap:14}},
-      relatorios.map(r=>h('button',{key:r.id,className:'card',onClick:()=>setAberto(r.id),
+      relatorios.map(r=>h('button',{key:r.id,className:'card',onClick:()=>onAbrir&&onAbrir(r.id),
         style:{textAlign:'left',cursor:'pointer',font:'inherit',color:'inherit',display:'grid',gap:6}},
         h('b',{style:{fontSize:16}},r.titulo),h('span',{className:'page-sub'},r.descricao),
         h('span',{style:{fontWeight:700,color:'var(--primary,#e8321f)'}},'Abrir relatório →')))));
@@ -13963,7 +13980,7 @@ function App() {
       onAbrir:m=>{setModulo(m);setVisao(profile.papel);const x=menuForModulo(m,profile.papel)[0];setPagina(x?x.id:'dashboard')},
       onPerfil:()=>setPagina('perfil'),onConfig:()=>setPagina('config_modulos'),onLogout:logout});
   }
-  const menuIds=menuForModulo(modulo,visao,profile.papel).map(m=>m.id);
+  const menuIds=menuForModulo(modulo,visao,profile.papel).flatMap(m=>[m.id,...(m.filhos||[]).map(f=>f.id)]);
   const paginaAtual=profile.exigir_troca_senha?'perfil':(pagina==='perfil' || pagina==='administracao'?pagina:(menuIds.includes(pagina)?pagina:menuIds[0]));
   let conteudo;
   if (paginaAtual === 'perfil') conteudo = h(PaginaMeuPerfil, {
@@ -13993,7 +14010,8 @@ function App() {
   else if (paginaAtual === 'clientes_visita_tecnica') conteudo = h(ClientesVisitaTecnica,{profile,visao});
   else if (paginaAtual === 'relatorios_visitas') conteudo = h(PaginaRelatoriosVisitas,{profile,visao});
   else if (paginaAtual === 'relatorios_admin') conteudo = h(PaginaRelatoriosAdmin,{profile});
-  else if (paginaAtual === 'relatorios_adm_vendas') conteudo = h(PaginaRelatoriosAdmVendas,{profile});
+  else if (paginaAtual === 'relatorios_adm_vendas') conteudo = h(PaginaRelatoriosAdmVendas,{profile,onAbrir:setPagina});
+  else if (paginaAtual === 'relatorio_bonificacoes') conteudo = h(PaginaRelatoriosAdmVendas,{profile,relatorio:'bonificacoes'});
   else if (paginaAtual === 'importacao') conteudo = h(PaginaImportacao, { profile });
   else if (paginaAtual === 'config_modulos') conteudo = h(PaginaConfiguracaoModulos,{onUsuarios:()=>setPagina('administracao')});
   else if (paginaAtual === 'administracao') conteudo = h(PaginaAdmin, { profile });
