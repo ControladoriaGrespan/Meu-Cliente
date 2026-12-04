@@ -7048,8 +7048,8 @@ const STATUS_BONIFICACAO_RELATORIO={aberta:'Em aprovação',aprovada:'Aprovada (
 const ETAPAS_BONIFICACAO_RELATORIO={vendedor:'Vendedor',supervisor:'Supervisor',coordenador:'Coordenador',gestao_adm_vendas:'Gestão de Adm. de Vendas',financeiro:'Financeiro',diretoria:'Diretoria',manutencao:'Manutenção'};
 const COLUNAS_RESUMO_BONIFICACOES=['Mês','Cód. cliente','Cliente','Nome fantasia','Vendedor','Supervisor','Coordenador','Cód. produto','Produto','Unidade','Solicitações',
   'Qtde solicitada','Valor solicitado (R$)','Qtde concluída','Valor concluído (R$)','Qtde aprovada aguardando pedido','Valor aprovado aguardando pedido (R$)',
-  'Qtde em aprovação','Valor em aprovação (R$)','Qtde reprovada/cancelada','Valor reprovado/cancelado (R$)'];
-const COLUNAS_MOVIMENTOS_BONIFICACOES=['Solicitação','Data e hora','Movimento','Etapa','Responsável','Função do responsável','Observação','Situação atual','Modalidade',
+  'Qtde em aprovação','Valor em aprovação (R$)','Qtde reprovada/cancelada','Valor reprovado/cancelado (R$)','Motivo das solicitações'];
+const COLUNAS_MOVIMENTOS_BONIFICACOES=['Solicitação','Data e hora','Movimento','Etapa','Responsável','Função do responsável','Observação','Situação atual','Modalidade','Motivo da solicitação',
   'Cód. cliente','Cliente','Nome fantasia','Vendedor','Supervisor','Coordenador','Cód. produto','Produto','Unidade','Quantidade bonificada','Tabela de preço',
   'Preço unitário (R$)','Valor bonificado (R$)','Pedido'];
 // 'AAAA-MM-DD HH:MM:SS' (horário de Brasília, vindo do banco) -> número de data do Excel
@@ -7064,6 +7064,8 @@ function montarRelatorioBonificacoes(sols){
   (sols||[]).forEach(s=>{
     const mes=String(s.criada_em||'').slice(0,7);
     const faixa=s.status==='concluida'?'concluido':s.status==='aprovada'?'aprovado':s.status==='aberta'?'aberto':'recusado';
+    // Motivo informado por quem abriu a solicitação (campo de descrição).
+    const motivo=String(s.descricao||'').replace(/\s+/g,' ').trim();
     (s.itens||[]).forEach(it=>{
       const qtd=Number(it.quantidade)||0;
       const preco=it.preco==null?null:Number(it.preco);
@@ -7072,12 +7074,12 @@ function montarRelatorioBonificacoes(sols){
       totais.solicitado+=valor||0;totais[faixa]+=valor||0;
       const chave=[mes,s.cliente_codigo,s.cliente,it.produto_codigo].join('|');
       let g=grupos.get(chave);
-      if(!g){g={mes,s,it,cods:new Set(),q:{solicitado:0,concluido:0,aprovado:0,aberto:0,recusado:0},v:{solicitado:0,concluido:0,aprovado:0,aberto:0,recusado:0}};grupos.set(chave,g);}
-      g.cods.add(s.codigo);g.q.solicitado+=qtd;g.v.solicitado+=valor||0;g.q[faixa]+=qtd;g.v[faixa]+=valor||0;
+      if(!g){g={mes,s,it,cods:new Set(),motivos:new Set(),q:{solicitado:0,concluido:0,aprovado:0,aberto:0,recusado:0},v:{solicitado:0,concluido:0,aprovado:0,aberto:0,recusado:0}};grupos.set(chave,g);}
+      g.cods.add(s.codigo);if(motivo)g.motivos.add(motivo);g.q.solicitado+=qtd;g.v.solicitado+=valor||0;g.q[faixa]+=qtd;g.v[faixa]+=valor||0;
       (s.movimentos||[]).forEach(m=>movimentos.push({ordem:[m.quando||'',s.codigo||''].join('|'),linha:[
         s.codigo||'',serialExcelRelatorio(m.quando)??'',m.movimento||'',ETAPAS_BONIFICACAO_RELATORIO[m.etapa]||m.etapa||'',m.quem||'',
         ROLE_LABELS[m.papel]||m.papel||'',m.observacao||'',STATUS_BONIFICACAO_RELATORIO[s.status]||s.status||'',
-        s.modalidade==='desconto'?'Desconto no pedido':s.modalidade==='acrescimo'?'Acréscimo ao pedido':(s.modalidade||''),
+        s.modalidade==='desconto'?'Desconto no pedido':s.modalidade==='acrescimo'?'Acréscimo ao pedido':(s.modalidade||''),motivo,
         s.cliente_codigo||'',s.cliente||'',s.nome_fantasia||'',s.vendedor||'',s.supervisor||'',s.coordenador||'',
         it.produto_codigo||'',it.produto||'',it.unidade||'',qtd,s.tabela||'',preco??'',valor??'',s.pedido||'']}));
     });
@@ -7085,7 +7087,7 @@ function montarRelatorioBonificacoes(sols){
   const resumo=[...grupos.values()].sort((a,b)=>a.mes.localeCompare(b.mes)||String(a.s.cliente||'').localeCompare(String(b.s.cliente||''))||String(a.it.produto_codigo||'').localeCompare(String(b.it.produto_codigo||'')))
     .map(g=>[g.mes.split('-').reverse().join('/'),g.s.cliente_codigo||'',g.s.cliente||'',g.s.nome_fantasia||'',g.s.vendedor||'',g.s.supervisor||'',g.s.coordenador||'',
       g.it.produto_codigo||'',g.it.produto||'',g.it.unidade||'',g.cods.size,
-      g.q.solicitado,c2(g.v.solicitado),g.q.concluido,c2(g.v.concluido),g.q.aprovado,c2(g.v.aprovado),g.q.aberto,c2(g.v.aberto),g.q.recusado,c2(g.v.recusado)]);
+      g.q.solicitado,c2(g.v.solicitado),g.q.concluido,c2(g.v.concluido),g.q.aprovado,c2(g.v.aprovado),g.q.aberto,c2(g.v.aberto),g.q.recusado,c2(g.v.recusado),[...g.motivos].join(' | ')]);
   movimentos.sort((a,b)=>a.ordem.localeCompare(b.ordem));
   ['solicitado','concluido','aprovado','aberto','recusado'].forEach(k=>totais[k]=c2(totais[k]));
   return {resumo,movimentos:movimentos.map(m=>m.linha),totais};
@@ -7104,7 +7106,7 @@ function exportarBonificacoesXlsx(rel,nome){
     XLSX.utils.book_append_sheet(wb,ws,titulo);
   };
   aba('Resumo',COLUNAS_RESUMO_BONIFICACOES,rel.resumo,[12,14,16,18,20],null);
-  aba('Movimentação',COLUNAS_MOVIMENTOS_BONIFICACOES,rel.movimentos,[20,21],1);
+  aba('Movimentação',COLUNAS_MOVIMENTOS_BONIFICACOES,rel.movimentos,[21,22],1);
   XLSX.writeFile(wb,nome+'.xlsx');
 }
 function RelatorioBonificacoes(){
@@ -7175,10 +7177,11 @@ function RelatorioBonificacoes(){
       !rel.resumo.length?h('div',{className:'empty-state'},'Nenhuma bonificação encontrada com esses filtros.')
       :h('div',{className:'table-wrap',style:{overflow:'auto',maxHeight:460}},
         h('table',{className:'data-table'},
-          h('thead',null,h('tr',null,['Mês','Cliente','Produto','Un.','Qtde solicitada','Valor solicitado','Valor concluído'].map(c=>h('th',{key:c},c)))),
+          h('thead',null,h('tr',null,['Mês','Cliente','Produto','Un.','Qtde solicitada','Valor solicitado','Valor concluído','Motivo'].map(c=>h('th',{key:c},c)))),
           h('tbody',null,previa.map((r,i)=>h('tr',{key:i},
             h('td',null,r[0]),h('td',null,[r[1],r[2]].filter(Boolean).join(' — ')),h('td',null,[r[7],r[8]].filter(Boolean).join(' — ')),h('td',null,r[9]),
-            h('td',null,Number(r[11]).toLocaleString('pt-BR')),h('td',null,fmtMoeda(r[12])),h('td',null,fmtMoeda(r[14]))))))),
+            h('td',null,Number(r[11]).toLocaleString('pt-BR')),h('td',null,fmtMoeda(r[12])),h('td',null,fmtMoeda(r[14])),
+            h('td',{style:{minWidth:220,whiteSpace:'normal'}},r[21]||'—')))))),
       rel.resumo.length>previa.length&&h('div',{className:'page-sub',style:{marginTop:8}},'Mostrando '+previa.length+' de '+rel.resumo.length+' linhas. O Excel traz todas.')));
 }
 function PaginaRelatoriosAdmVendas({profile,relatorio,onAbrir}){
