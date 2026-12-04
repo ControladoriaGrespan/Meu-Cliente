@@ -142,6 +142,8 @@ body { font-family: 'DM Sans', sans-serif; background: var(--bg-deep); color: va
 /* KPI */
 .kpi-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px; margin-bottom: 16px; }
 .kpi-card { background: var(--bg-card); border: 1px solid var(--border); border-radius: var(--radius); padding: 14px; min-height: 92px; display: flex; flex-direction: column; justify-content: space-between; }
+.kpi-clicavel { cursor: pointer; transition: border-color .15s, box-shadow .15s; }
+.kpi-clicavel:hover, .kpi-clicavel:focus-visible { border-color: var(--accent); box-shadow: 0 2px 10px rgba(0,0,0,.08); outline: none; }
 .kpi-icon { font-size: 15px; width: 28px; height: 28px; border-radius: 7px; display: flex; align-items: center; justify-content: center; margin-bottom: 6px; }
 .kpi-value { font-size: clamp(19px, 2vw, 26px); font-weight: 800; font-family: 'JetBrains Mono', monospace; letter-spacing: -1px; line-height: 1.05; }
 .kpi-label { font-size: 10px; color: var(--text-muted); font-weight: 700; text-transform: uppercase; letter-spacing: .6px; margin-top: 4px; }
@@ -669,7 +671,7 @@ function menuForModulo(modulo, papel, papelReal=papel) {
     {id:'pedidos',label:'Pedidos',icon:'▤'},{id:'rotas',label:'Rotas',icon:'⚙'},
     {id:'clientes',label:'Clientes',icon:'☺'},{id:'solicitacoes',label:'Solicitações',icon:'⚒'},
     {id:'pendencias',label:'Pendências',icon:'⚑'},{id:'fichas',label:'Fichas',icon:'≡'},
-    {id:'relatorios_adm_vendas',label:'Relatórios',icon:'▤',filhos:[{id:'relatorio_bonificacoes',label:'Bonificações'}]},
+    {id:'relatorios_adm_vendas',label:'Relatórios',icon:'▤',filhos:[{id:'relatorio_bonificacoes',label:'Bonificações'},{id:'relatorio_equipamentos',label:'Equipamentos'}]},
     ...(papel==='gestao_adm_vendas'?[{id:'usuarios_gestao',label:'Usuários',icon:'⚙'}]:[])];
   if(modulo==='financeiro') return [{id:'pendencias',label:'Pendências',icon:'⚑'},{id:'analise_viabilidade',label:'Análise de Viabilidade',icon:'▥'},{id:'fichas',label:'Fichas',icon:'≡'}];
   if(modulo==='manutencao') return [{id:'pendencias',label:'Pendências',icon:'⚑'},{id:'entregas_equipamentos',label:'Entregas e Rotas',icon:'⌖'},{id:'cadastro_caminhoes',label:'Cadastro',icon:'▤'}];
@@ -1111,8 +1113,11 @@ function SearchSelect({ items, value, onChange, placeholder, disabled, mostrarCl
     mostrarCliente && h(IdentificacaoCliente, { cliente: selecionado }));
 }
 
-function Kpi({ icon, cor, valor, label }) {
-  return h('div', { className: 'kpi-card' },
+function Kpi({ icon, cor, valor, label, onClick }) {
+  // Com onClick o card vira botão: abre o popup com os registros do indicador.
+  const clique = onClick ? { role: 'button', tabIndex: 0, title: 'Clique para ver os detalhes', onClick,
+    onKeyDown: e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onClick(); } } } : {};
+  return h('div', { className: 'kpi-card' + (onClick ? ' kpi-clicavel' : ''), ...clique },
     h('div', { className: 'kpi-icon', style: { background: `var(--${cor}-bg)`, color: `var(--${cor})` } }, icon),
     h('div', null,
       h('div', { className: 'kpi-value' }, valor),
@@ -1132,6 +1137,33 @@ function Modal({ titulo, sub, largo, onClose, children, acoes }) {
       sub && h('div', { className: 'modal-sub' }, sub),
       children,
       acoes && h('div', { className: 'modal-actions' }, acoes)));
+}
+
+// Popup dos cards dos dashboards: popup = { titulo, sub, nota, colunas:[...], linhas:[[...]], vazio }
+function PopupKpi({ popup, onClose }) {
+  const [busca, setBusca] = useState('');
+  const todas = popup.linhas || [];
+  const t = busca.trim().toLowerCase();
+  const linhas = t ? todas.filter(l => l.some(c => String(c ?? '').toLowerCase().includes(t))) : todas;
+  const mostradas = linhas.slice(0, 500);
+  return h(Modal, { titulo: popup.titulo, sub: popup.sub, largo: true, onClose,
+    acoes: h('button', { className: 'btn btn-secondary', onClick: onClose }, 'Fechar') },
+    popup.nota && h('div', { className: 'page-sub', style: { marginBottom: 10 } }, popup.nota),
+    todas.length > 8 && h('input', { className: 'form-input', style: { marginBottom: 10 }, placeholder: 'Buscar nesta lista...',
+      value: busca, onChange: e => setBusca(e.target.value) }),
+    !linhas.length
+      ? h('div', { className: 'empty-state' }, todas.length ? 'Nada encontrado para a busca.' : (popup.vazio || 'Nenhum registro neste indicador.'))
+      : h('div', { className: 'table-wrap', style: { overflow: 'auto', maxHeight: '55vh' } },
+          h('table', { className: 'data-table' },
+            h('thead', null, h('tr', null, popup.colunas.map(c => h('th', { key: c }, c)))),
+            h('tbody', null, mostradas.map((l, i) => h('tr', { key: i }, l.map((c, j) => h('td', { key: j }, c ?? '—'))))))),
+    linhas.length > mostradas.length && h('div', { className: 'page-sub', style: { marginTop: 8 } },
+      'Mostrando ' + mostradas.length + ' de ' + linhas.length + ' registros. Use a busca para refinar.'));
+}
+const COLUNAS_POPUP_FICHAS = ['Código', 'Cliente', 'CNPJ/CPF', 'Cidade', 'Vendedor', 'Criação', 'Fat. previsto/mês', 'Situação'];
+function linhaPopupFicha(f, vendedor, situacao) {
+  return [f.codigo || '—', f.razao_social || '—', f.cnpj_cpf || '—', (f.cidade || '—') + (f.estado ? '/' + f.estado : ''),
+    vendedor || '—', fmtData(f.created_at), fmtMoeda(f.faturamento_previsto), situacao];
 }
 
 const STATUS_LABEL = {
@@ -6433,14 +6465,15 @@ function PaginaConfiguracaoModulos({onUsuarios}){
 
 function PaginaDashboardAdmin({profile}) {
   const [d,setD]=useState(null);
+  const [popup,setPopup]=useState(null);
   useEffect(()=>{(async()=>{
     const [u,m,c]=await Promise.all([
-      sb.from('usuarios').select('id,papel,ativo'),
+      sb.from('usuarios').select('id,nome,papel,ativo'),
       sb.from('usuario_modulos').select('usuario_id,modulo,ativo'),
       sb.from('adm_vendas_supervisores').select('adm_vendas_id,supervisor_id')
     ]);
     const us=u.data||[], mods=m.data||[], carts=c.data||[];
-    setD({
+    setD({us,mods,carts,
       usuarios:us.length, ativos:us.filter(x=>x.ativo).length,
       vendedores:us.filter(x=>x.papel==='vendedor'&&x.ativo).length,
       supervisores:us.filter(x=>x.papel==='supervisor'&&x.ativo).length,
@@ -6449,15 +6482,25 @@ function PaginaDashboardAdmin({profile}) {
     });
   })();},[]);
   if(!d)return h('div',{className:'empty-state'},'Carregando...');
+  const nomeUsuario=id=>d.us.find(x=>x.id===id)?.nome||'—';
+  const porNome=(a,b)=>String(a[0]).localeCompare(String(b[0]),'pt-BR');
+  const listaUsuarios=(titulo,lista)=>setPopup({titulo,sub:lista.length+' usuário(s)',colunas:['Nome','Função'],
+    linhas:lista.map(x=>[x.nome||'—',ROLE_LABELS[x.papel]||x.papel||'—']).sort(porNome)});
   return h('div',null,
+    popup&&h(PopupKpi,{popup,onClose:()=>setPopup(null)}),
     h('div',{className:'page-head'},h('div',null,
       h('div',{className:'page-title'},'Dashboard Administrativo'),
       h('div',{className:'page-sub'},'Visão geral da estrutura e das permissões do Meu Cliente'))),
     h('div',{className:'kpi-grid'},
-      h(Kpi,{icon:'☺',cor:'accent',valor:d.ativos,label:'Usuários ativos'}),
-      h(Kpi,{icon:'▣',cor:'info',valor:d.acessos,label:'Acessos a módulos'}),
-      h(Kpi,{icon:'◉',cor:'success',valor:d.vendedores,label:'Vendedores'}),
-      h(Kpi,{icon:'⚑',cor:'warning',valor:d.carteiras,label:'Vínculos Adm. Vendas / Supervisor'})),
+      h(Kpi,{icon:'☺',cor:'accent',valor:d.ativos,label:'Usuários ativos',onClick:()=>listaUsuarios('Usuários ativos',d.us.filter(x=>x.ativo))}),
+      h(Kpi,{icon:'▣',cor:'info',valor:d.acessos,label:'Acessos a módulos',onClick:()=>{
+        const l=d.mods.filter(x=>x.ativo);
+        setPopup({titulo:'Acessos a módulos',sub:l.length+' acesso(s) liberado(s)',colunas:['Usuário','Módulo'],
+          linhas:l.map(x=>[nomeUsuario(x.usuario_id),MODULOS[x.modulo]?.label||x.modulo||'—']).sort(porNome)});}}),
+      h(Kpi,{icon:'◉',cor:'success',valor:d.vendedores,label:'Vendedores',onClick:()=>listaUsuarios('Vendedores',d.us.filter(x=>x.papel==='vendedor'&&x.ativo))}),
+      h(Kpi,{icon:'⚑',cor:'warning',valor:d.carteiras,label:'Vínculos Adm. Vendas / Supervisor',onClick:()=>
+        setPopup({titulo:'Vínculos Adm. Vendas / Supervisor',sub:d.carts.length+' vínculo(s)',colunas:['Adm. de Vendas','Supervisor'],
+          linhas:d.carts.map(x=>[nomeUsuario(x.adm_vendas_id),nomeUsuario(x.supervisor_id)]).sort(porNome)})})),
     h('div',{className:'card',style:{marginTop:18}},
       h('div',{className:'section-title'},'Estrutura Comercial'),
       h('div',{style:{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(180px,1fr))',gap:14}},
@@ -6639,6 +6682,7 @@ function DashboardComercialV38({profile,visao,modulo}) {
   const [atividadePedidos,setAtividadePedidos]=useState([]);
   const [erroAtividade,setErroAtividade]=useState('');
   const [carregandoAtividade,setCarregandoAtividade]=useState(false);
+  const [popup,setPopup]=useState(null);
 
   useEffect(()=>{carregarEstrutura();},[profile.id,visao,modulo]);
   useEffect(()=>{if(vendedores.length||visao==='vendedor')carregarDados();},[filtroSup,filtroVend,vendedores.length]);
@@ -6690,7 +6734,7 @@ function DashboardComercialV38({profile,visao,modulo}) {
     if(!ids.length){setClientes([]);setFichas([]);setSols([]);setAtividadePedidos([]);setErroAtividade('');return;}
     const [rc,rf]=await Promise.all([
       sb.from('clientes').select('id,codigo_totvs,razao_social,vendedor_id').in('vendedor_id',ids),
-      sb.from('fichas_clientes').select('id,vendedor_id,faturamento_previsto,created_at,ficha_aprovacoes(status)').in('vendedor_id',ids)
+      sb.from('fichas_clientes').select('id,codigo,razao_social,cnpj_cpf,cidade,estado,vendedor_id,faturamento_previsto,created_at,ficha_aprovacoes(status)').in('vendedor_id',ids)
     ]);
     const cls=rc.data||[]; setClientes(cls); setFichas(rf.data||[]);
     setCarregandoAtividade(true);
@@ -6754,7 +6798,15 @@ function DashboardComercialV38({profile,visao,modulo}) {
 
   if(loading)return h('div',{className:'empty-state'},'Carregando dashboard...');
 
+  // Popups dos cards: mostram os registros que formam cada número, com os filtros da tela.
+  const nomeVendedor=id=>vendedores.find(v=>v.id===id)?.nome||'—';
+  const rotuloFicha={aprovada:'Aprovada',reprovada:'Reprovada',aguardando:'Em aprovação'};
+  const abrirFichas=(titulo,lista,nota)=>setPopup({titulo,sub:lista.length+' ficha(s)',nota,colunas:COLUNAS_POPUP_FICHAS,
+    linhas:lista.map(f=>linhaPopupFicha(f,nomeVendedor(f.vendedor_id),rotuloFicha[fichaStatus(f)]))});
+  const fichasPorData=[...fichas].sort((a,b)=>String(b.created_at||'').localeCompare(String(a.created_at||'')));
+
   return h('div',null,
+    popup&&h(PopupKpi,{popup,onClose:()=>setPopup(null)}),
     h('div',{className:'page-head'},
       h('div',null,
         h('div',{className:'page-title'},modulo==='administracao_vendas'?'Dashboard — Administração de Vendas':'Dashboard de Vendas'),
@@ -6770,12 +6822,24 @@ function DashboardComercialV38({profile,visao,modulo}) {
         h(Campo,{label:'Vendedor'},h('select',{className:'form-select',value:filtroVend,onChange:e=>setFiltroVend(e.target.value)},
           h('option',{value:''},'Todos os vendedores'),...vendedores.filter(v=>!filtroSup||v.supervisor_id===filtroSup).map(x=>h('option',{key:x.id,value:x.id},x.nome)))))),
     h('div',{className:'kpi-grid'},
-      h(Kpi,{icon:'☺',cor:'accent',valor:clientes.length,label:'Clientes na carteira'}),
-      h(Kpi,{icon:'≡',cor:'info',valor:fichas.length,label:'Fichas cadastradas'}),
-      h(Kpi,{icon:'✓',cor:'success',valor:fa,label:'Fichas aprovadas'}),
-      h(Kpi,{icon:'✗',cor:'danger',valor:fr,label:'Fichas reprovadas'}),
-      h(Kpi,{icon:'R$',cor:'warning',valor:fmtMoeda(media),label:'Faturamento médio esperado'}),
-      !erroAtividade&&!carregandoAtividade&&h(Kpi,{icon:'!',cor:'warning',valor:clientesSemPedido30.length,label:'Sem pedidos há 30 dias (Meu Cliente)'})),
+      h(Kpi,{icon:'☺',cor:'accent',valor:clientes.length,label:'Clientes na carteira',onClick:()=>
+        setPopup({titulo:'Clientes na carteira',sub:clientes.length+' cliente(s)',colunas:['Código TOTVS','Cliente','Vendedor'],
+          linhas:[...clientes].sort((a,b)=>String(a.razao_social||'').localeCompare(String(b.razao_social||''),'pt-BR'))
+            .map(c=>[c.codigo_totvs||'—',c.razao_social||'—',nomeVendedor(c.vendedor_id)])})}),
+      h(Kpi,{icon:'≡',cor:'info',valor:fichas.length,label:'Fichas cadastradas',onClick:()=>abrirFichas('Fichas cadastradas',fichasPorData)}),
+      h(Kpi,{icon:'✓',cor:'success',valor:fa,label:'Fichas aprovadas',onClick:()=>abrirFichas('Fichas aprovadas',fichasPorData.filter(x=>fichaStatus(x)==='aprovada'))}),
+      h(Kpi,{icon:'✗',cor:'danger',valor:fr,label:'Fichas reprovadas',onClick:()=>abrirFichas('Fichas reprovadas',fichasPorData.filter(x=>fichaStatus(x)==='reprovada'))}),
+      h(Kpi,{icon:'R$',cor:'warning',valor:fmtMoeda(media),label:'Faturamento médio esperado',onClick:()=>
+        abrirFichas('Faturamento médio esperado',[...fichas].sort((a,b)=>Number(b.faturamento_previsto||0)-Number(a.faturamento_previsto||0)),
+          'Média do faturamento previsto por mês das fichas abaixo: '+fmtMoeda(fichas.reduce((a,x)=>a+Number(x.faturamento_previsto||0),0))+' ÷ '+fichas.length+' ficha(s) = '+fmtMoeda(media)+'.')}),
+      !erroAtividade&&!carregandoAtividade&&h(Kpi,{icon:'!',cor:'warning',valor:clientesSemPedido30.length,label:'Sem pedidos há 30 dias (Meu Cliente)',onClick:()=>
+        setPopup({titulo:'Clientes sem pedidos há 30 dias',sub:clientesSemPedido30.length+' cliente(s)',
+          nota:'Somente pedidos cadastrados no Meu Cliente. Não representa faturamento no Protheus.',
+          colunas:['Código TOTVS','Cliente','Vendedor','Último pedido','Dias sem pedido'],
+          linhas:clientesSemPedido30.map(c=>{
+            const a=atividadePorCliente.get(String(c.id));const dias=diasDesdePedido(a?.ultimo_pedido);
+            return [c.codigo_totvs||'—',c.razao_social||'—',nomeVendedor(c.vendedor_id),
+              a?.ultimo_pedido?new Date(a.ultimo_pedido+'T00:00:00').toLocaleDateString('pt-BR'):'Nunca registrado',dias===null?'Sem histórico':dias];})})})),
     h('div',{className:'card',style:{marginTop:18}},
       h('div',{className:'section-title'},'Acompanhamento da carteira — Pedidos nos últimos 30 dias'),
       h('div',{className:'page-sub',style:{marginBottom:12}},
@@ -6836,6 +6900,9 @@ function PaginaDashboard({ profile, visao, ehPreview, modulo }) {
   const [dados,setDados]=useState(null);
   const [equipe,setEquipe]=useState([]);
   const [supervisoresDash,setSupervisoresDash]=useState([]);
+  const [fichasDash,setFichasDash]=useState([]);
+  const [filaDash,setFilaDash]=useState({fichas:[],sols:[]});
+  const [popup,setPopup]=useState(null);
 
   useEffect(()=>{carregar();},[visao,profile.id]);
 
@@ -6856,18 +6923,19 @@ function PaginaDashboard({ profile, visao, ehPreview, modulo }) {
   }
 
   async function carregar(){
-    setDados(null);setEquipe([]);setSupervisoresDash([]);
+    setDados(null);setEquipe([]);setSupervisoresDash([]);setFichasDash([]);setFilaDash({fichas:[],sols:[]});
     if(['vendedor','supervisor','coordenador','diretoria','admin','adm_vendas','gestao_adm_vendas'].includes(visao)){
       let ids=null;
       if(!ehPreview) ids=await vendedoresVisiveis(profile);
       let q=sb.from('fichas_clientes')
-        .select('id,vendedor_id,faturamento_previsto,created_at,usuarios:vendedor_id(nome),ficha_aprovacoes(status)');
+        .select('id,codigo,razao_social,cnpj_cpf,cidade,estado,vendedor_id,faturamento_previsto,created_at,usuarios:vendedor_id(nome),ficha_aprovacoes(status)');
       if(Array.isArray(ids)){
         if(!ids.length){setDados(resumo([]));return;}
         q=q.in('vendedor_id',ids);
       } else if(visao==='vendedor') q=q.eq('vendedor_id',profile.id);
       const {data}=await q;
       const lista=data||[];
+      setFichasDash(lista);
       setDados(resumo(lista));
 
       if(visao!=='vendedor'){
@@ -6902,29 +6970,61 @@ function PaginaDashboard({ profile, visao, ehPreview, modulo }) {
     }
 
     // Demais papéis mantêm a visão de fila operacional.
-    let q=sb.from('ficha_aprovacoes').select('id,status,fichas_clientes(faturamento_previsto)');
-    q=visao==='financeiro'?q.or('etapa.eq.financeiro,and(etapa.eq.analise_credito,status.eq.pendente)'):q.eq('etapa',visao);
-    if(!ehPreview && ['supervisor','coordenador'].includes(visao))q=q.eq('responsavel_id',profile.id);
-    const qs=sb.from('solicitacao_aprovacoes').select('id,status').eq('etapa',visao);
-    const [rf,rs]=await Promise.all([visao==='manutencao'?Promise.resolve({data:[]}):q,qs]);
+    // As consultas trazem os dados do popup dos cards; se o detalhe falhar, valem os números de antes.
+    const filaFichas=campos=>{
+      let q=sb.from('ficha_aprovacoes').select(campos);
+      q=visao==='financeiro'?q.or('etapa.eq.financeiro,and(etapa.eq.analise_credito,status.eq.pendente)'):q.eq('etapa',visao);
+      if(!ehPreview && ['supervisor','coordenador'].includes(visao))q=q.eq('responsavel_id',profile.id);
+      return q;
+    };
+    const filaSols=campos=>sb.from('solicitacao_aprovacoes').select(campos).eq('etapa',visao);
+    let [rf,rs]=await Promise.all([
+      visao==='manutencao'?Promise.resolve({data:[]}):filaFichas('id,status,etapa,decidido_em,fichas_clientes(faturamento_previsto,codigo,razao_social,cnpj_cpf,cidade,estado,created_at)'),
+      filaSols('id,status,decidido_em,solicitacoes(codigo,categoria,tipo,created_at,clientes(codigo_totvs,razao_social))')]);
+    if(rf.error)rf=await filaFichas('id,status,fichas_clientes(faturamento_previsto)');
+    if(rs.error)rs=await filaSols('id,status');
     const lf=rf.data||[],ls=rs.data||[];
+    setFilaDash({fichas:lf,sols:ls});
     setDados({operacional:true,total:lf.length,aprovadas:lf.filter(x=>x.status==='aprovado').length,
       reprovadas:lf.filter(x=>x.status==='reprovado').length,andamento:lf.filter(x=>['pendente','aguardando'].includes(x.status)).length,
       solicitacoes:ls.filter(x=>x.status==='pendente').length,media:0,taxa:0});
   }
 
   if(!dados)return h('div',{className:'empty-state'},'Carregando...');
+  // Popups dos cards: os registros que formam cada número.
+  const rotuloEtapaFila={pendente:'Na vez desta etapa',aguardando:'Aguardando etapa anterior',aprovado:'Aprovada',reprovado:'Reprovada',nao_aplica:'Não se aplica'};
+  const abrirFila=(titulo,status)=>{
+    const l=filaDash.fichas.filter(x=>status.includes(x.status));
+    setPopup({titulo,sub:l.length+' ficha(s) nesta etapa',colunas:['Código','Cliente','CNPJ/CPF','Cidade','Fat. previsto/mês','Situação na etapa','Decisão em'],
+      linhas:l.map(x=>{const f=x.fichas_clientes||{};
+        return [f.codigo||'—',f.razao_social||'—',f.cnpj_cpf||'—',(f.cidade||'—')+(f.estado?'/'+f.estado:''),fmtMoeda(f.faturamento_previsto),rotuloEtapaFila[x.status]||x.status,x.decidido_em?fmtData(x.decidido_em):'—'];})});
+  };
+  const rotuloCategoria={bonificacao:'Bonificação',amostra:'Amostra',equipamento:'Equipamento'};
+  const abrirSolicitacoesPendentes=()=>{
+    const l=filaDash.sols.filter(x=>x.status==='pendente');
+    setPopup({titulo:'Solicitações pendentes',sub:l.length+' solicitação(ões) na vez desta etapa',colunas:['Código','Categoria','Tipo','Cliente','Abertura'],
+      linhas:l.map(x=>{const so=x.solicitacoes||{},c=so.clientes||{};
+        return [so.codigo||'—',rotuloCategoria[so.categoria]||so.categoria||'—',so.tipo||'—',[c.codigo_totvs,c.razao_social].filter(Boolean).join(' — ')||'—',so.created_at?fmtData(so.created_at):'—'];})});
+  };
+  const rotuloFichaDash=f=>{const st=statusFicha(f);return st.aprovada?'Aprovada':st.reprovada?'Reprovada':'Em andamento';};
+  const abrirFichasDash=(titulo,filtro,nota,ordem)=>{
+    const l=fichasDash.filter(filtro).sort(ordem||((a,b)=>String(b.created_at||'').localeCompare(String(a.created_at||''))));
+    setPopup({titulo,sub:l.length+' ficha(s)',nota,colunas:COLUNAS_POPUP_FICHAS,linhas:l.map(f=>linhaPopupFicha(f,f.usuarios?.nome,rotuloFichaDash(f)))});
+  };
   const kpis=dados.operacional?[
-    {icon:'⚑',cor:'warning',valor:dados.andamento,label:'Fichas pendentes'},
-    {icon:'⚒',cor:'warning',valor:dados.solicitacoes,label:'Solicitações pendentes'},
-    {icon:'✓',cor:'success',valor:dados.aprovadas,label:'Aprovadas'},
-    {icon:'✗',cor:'danger',valor:dados.reprovadas,label:'Reprovadas'}
+    {icon:'⚑',cor:'warning',valor:dados.andamento,label:'Fichas pendentes',onClick:()=>abrirFila('Fichas pendentes',['pendente','aguardando'])},
+    {icon:'⚒',cor:'warning',valor:dados.solicitacoes,label:'Solicitações pendentes',onClick:abrirSolicitacoesPendentes},
+    {icon:'✓',cor:'success',valor:dados.aprovadas,label:'Aprovadas',onClick:()=>abrirFila('Fichas aprovadas nesta etapa',['aprovado'])},
+    {icon:'✗',cor:'danger',valor:dados.reprovadas,label:'Reprovadas',onClick:()=>abrirFila('Fichas reprovadas nesta etapa',['reprovado'])}
   ]:[
-    {icon:'≡',cor:'accent',valor:dados.total,label:'Fichas enviadas'},
-    {icon:'✓',cor:'success',valor:dados.aprovadas,label:'Fichas aprovadas'},
-    {icon:'◳',cor:'warning',valor:dados.andamento,label:'Em andamento'},
-    {icon:'%',cor:'info',valor:dados.taxa.toFixed(1)+'%',label:'Taxa de aprovação'},
-    {icon:'R$',cor:'info',valor:fmtMoeda(dados.media),label:'Faturamento médio esperado'}
+    {icon:'≡',cor:'accent',valor:dados.total,label:'Fichas enviadas',onClick:()=>abrirFichasDash('Fichas enviadas',()=>true)},
+    {icon:'✓',cor:'success',valor:dados.aprovadas,label:'Fichas aprovadas',onClick:()=>abrirFichasDash('Fichas aprovadas',f=>statusFicha(f).aprovada)},
+    {icon:'◳',cor:'warning',valor:dados.andamento,label:'Em andamento',onClick:()=>abrirFichasDash('Fichas em andamento',f=>statusFicha(f).andamento)},
+    {icon:'%',cor:'info',valor:dados.taxa.toFixed(1)+'%',label:'Taxa de aprovação',onClick:()=>abrirFichasDash('Taxa de aprovação',()=>true,
+      dados.aprovadas+' ficha(s) aprovada(s) de '+dados.total+' enviada(s) = '+dados.taxa.toFixed(1)+'%.')},
+    {icon:'R$',cor:'info',valor:fmtMoeda(dados.media),label:'Faturamento médio esperado',onClick:()=>abrirFichasDash('Faturamento médio esperado',()=>true,
+      'Média do faturamento previsto por mês das fichas abaixo: '+fmtMoeda(dados.faturamento)+' ÷ '+dados.total+' ficha(s) = '+fmtMoeda(dados.media)+'.',
+      (a,b)=>Number(b.faturamento_previsto||0)-Number(a.faturamento_previsto||0))}
   ];
 
   return h('div',null,
@@ -6934,6 +7034,7 @@ function PaginaDashboard({ profile, visao, ehPreview, modulo }) {
         visao==='vendedor'?'Seu desempenho comercial':
         visao==='adm_vendas'?'Indicadores da sua carteira de Supervisores':
         visao==='gestao_adm_vendas'?'Indicadores consolidados de todas as carteiras':'Desempenho da estrutura comercial'))),
+    popup&&h(PopupKpi,{popup,onClose:()=>setPopup(null)}),
     h('div',{className:'kpi-grid'},...kpis.map((k,i)=>h(Kpi,{key:i,...k}))),
     modulo==='administracao_vendas' && supervisoresDash.length>0 && h('div',{className:'card',style:{marginTop:18}},
       h('div',{className:'section-title'},'Desempenho por Carteira / Supervisor'),
@@ -7184,10 +7285,140 @@ function RelatorioBonificacoes(){
             h('td',{style:{minWidth:220,whiteSpace:'normal'}},r[21]||'—')))))),
       rel.resumo.length>previa.length&&h('div',{className:'page-sub',style:{marginTop:8}},'Mostrando '+previa.length+' de '+rel.resumo.length+' linhas. O Excel traz todas.')));
 }
+const TIPOS_EQUIPAMENTO_RELATORIO={aumento:'Aumento',troca:'Troca',retirada:'Retirada',cliente_novo:'Envio a cliente novo'};
+const STATUS_EQUIPAMENTO_RELATORIO={aberta:'Em aprovação',aprovada:'Aprovada',concluida:'Concluída',reprovada:'Reprovada',cancelada:'Cancelada'};
+const COLUNAS_EQUIPAMENTOS_RELATORIO=['Solicitação / Ficha','Data e hora','Tipo de movimentação','Situação da solicitação','Motivo','Descrição do solicitante',
+  'Cód. cliente','Cliente','Nome fantasia','Cidade/UF','Vendedor','Supervisor','Coordenador','Movimento do item','Equipamento','Quantidade','Patrimônio','Condição',
+  'Situação da entrega','Rota','Entrega programada em','Entrega concluída em','Observação da conclusão'];
+const COLUNAS_HISTORICO_EQUIPAMENTOS=['Solicitação / Ficha','Data e hora','Movimento','Etapa','Responsável','Função do responsável','Observação',
+  'Tipo de movimentação','Motivo','Situação atual','Cód. cliente','Cliente','Vendedor','Supervisor','Coordenador'];
+function montarRelatorioEquipamentos(lista){
+  const txt=v=>String(v||'').replace(/\s+/g,' ').trim();
+  const itens=[],historico=[],previa=[];
+  const totais={total:0,aumento:0,troca:0,retirada:0,cliente_novo:0};
+  (lista||[]).forEach(s=>{
+    totais.total++;if(s.tipo in totais)totais[s.tipo]++;
+    const tipo=TIPOS_EQUIPAMENTO_RELATORIO[s.tipo]||s.tipo||'';
+    const situacao=STATUS_EQUIPAMENTO_RELATORIO[s.status]||s.status||'';
+    const motivo=txt(s.motivo),descricao=txt(s.descricao);
+    const ents=s.entregas||[];
+    const sitEntrega=[...new Set(ents.map(e=>ROTULO_STATUS_ENTREGA[e.status]||e.status||'').filter(Boolean))].join(' / ');
+    const rota=[...new Set(ents.map(e=>e.rota).filter(Boolean))].join(', ');
+    const programada=ents.map(e=>e.programada_em).filter(Boolean).sort()[0]||'';
+    const concluida=ents.length&&ents.every(e=>e.concluida_em)?ents.map(e=>e.concluida_em).sort().pop():'';
+    const obsEntrega=[...new Set(ents.map(e=>txt(e.observacao)).filter(Boolean))].join(' | ');
+    const cidade=[s.cidade,s.estado].filter(Boolean).join('/');
+    const movItem=it=>s.tipo==='retirada'?'Retirar':it.movimento==='coletar'?'Coletar':s.tipo==='troca'?'Entregar':'Enviar';
+    const lista=s.itens||[];
+    lista.forEach(it=>itens.push([s.codigo||'',serialExcelRelatorio(s.criada_em)??'',tipo,situacao,motivo,descricao,
+      s.cliente_codigo||'',s.cliente||'',s.nome_fantasia||'',cidade,s.vendedor||'',s.supervisor||'',s.coordenador||'',
+      movItem(it),txt(it.equipamento),it.quantidade==null?'':Number(it.quantidade),txt(it.patrimonio),it.condicao||s.condicao||'',
+      sitEntrega,rota,serialExcelRelatorio(programada)??'',serialExcelRelatorio(concluida)??'',obsEntrega]));
+    (s.movimentos||[]).forEach(m=>historico.push({ordem:[m.quando||'',s.codigo||''].join('|'),linha:[
+      s.codigo||'',serialExcelRelatorio(m.quando)??'',m.movimento||'',ETAPAS_BONIFICACAO_RELATORIO[m.etapa]||m.etapa||'',m.quem||'',
+      ROLE_LABELS[m.papel]||m.papel||'',txt(m.observacao),tipo,motivo,situacao,s.cliente_codigo||'',s.cliente||'',s.vendedor||'',s.supervisor||'',s.coordenador||'']}));
+    previa.push({data:String(s.criada_em||'').slice(0,10).split('-').reverse().join('/'),codigo:s.codigo||'—',tipo,
+      cliente:[s.cliente_codigo,s.cliente].filter(Boolean).join(' — ')||'—',
+      equipamentos:lista.map(it=>movItem(it)+': '+(it.quantidade==null?'':Number(it.quantidade)+'× ')+txt(it.equipamento)).join('; ')||'—',
+      motivo:[motivo,descricao].filter(Boolean).join(' — ')||'—',situacao,entrega:sitEntrega||'—'});
+  });
+  historico.sort((a,b)=>a.ordem.localeCompare(b.ordem));
+  return {itens,historico:historico.map(m=>m.linha),previa:previa.reverse(),totais};
+}
+// abas: [{titulo, colunas, linhas, colsData:[índices com data/hora em número do Excel]}]
+function exportarAbasXlsx(nome,abas){
+  if(!window.XLSX)throw Error('Biblioteca de Excel indisponível.');
+  const wb=XLSX.utils.book_new();
+  abas.forEach(({titulo,colunas,linhas,colsData})=>{
+    const ws=XLSX.utils.aoa_to_sheet([colunas,...linhas]);
+    ws['!cols']=colunas.map((c,i)=>({wch:Math.min(48,Math.max(12,c.length+2,...linhas.slice(0,200).map(r=>String(r[i]??'').length+2)))}));
+    ws['!autofilter']={ref:XLSX.utils.encode_range({s:{r:0,c:0},e:{r:Math.max(0,linhas.length),c:colunas.length-1}})};
+    linhas.forEach((_,r)=>(colsData||[]).forEach(c=>{const cel=ws[XLSX.utils.encode_cell({r:r+1,c})];if(cel&&cel.t==='n')cel.z='dd/mm/yyyy hh:mm:ss';}));
+    XLSX.utils.book_append_sheet(wb,ws,titulo);
+  });
+  XLSX.writeFile(wb,nome+'.xlsx');
+}
+function RelatorioEquipamentos(){
+  const toast=useToast();
+  const vazio={inicio:'',fim:'',coordenador:'',supervisor:'',vendedor:'',tipo:''};
+  const [filtros,setFiltros]=useState(vazio);
+  const [opcoes,setOpcoes]=useState({vendedores:[],supervisores:[],coordenadores:[]});
+  const [rel,setRel]=useState(null);
+  const [carregando,setCarregando]=useState(false);
+  const [erro,setErro]=useState('');
+  async function consultar(f){
+    if(f.inicio&&f.fim&&f.fim<f.inicio)throw Error('A data final não pode ser anterior à data inicial.');
+    const {data,error}=await sb.rpc('mc_relatorio_equipamentos',{p_inicio:f.inicio||null,p_fim:f.fim||null,
+      p_vendedor:f.vendedor||null,p_supervisor:f.supervisor||null,p_coordenador:f.coordenador||null});
+    if(error)throw error;
+    if(data?.opcoes)setOpcoes(data.opcoes);
+    const montado=montarRelatorioEquipamentos((data?.movimentacoes||[]).filter(s=>!f.tipo||s.tipo===f.tipo));
+    setRel(montado);
+    return montado;
+  }
+  async function gerar(exportar){
+    if(carregando)return;
+    setCarregando(true);setErro('');
+    try{
+      const montado=await consultar(filtros);
+      if(exportar){
+        if(!montado.itens.length)return toast('Nenhuma movimentação de equipamento encontrada com esses filtros.','error');
+        const periodo=(filtros.inicio||'inicio')+'_a_'+(filtros.fim||new Date().toISOString().slice(0,10));
+        exportarAbasXlsx('grespan_equipamentos_'+periodo,[
+          {titulo:'Equipamentos',colunas:COLUNAS_EQUIPAMENTOS_RELATORIO,linhas:montado.itens,colsData:[1,20,21]},
+          {titulo:'Histórico',colunas:COLUNAS_HISTORICO_EQUIPAMENTOS,linhas:montado.historico,colsData:[1]}]);
+        toast('Arquivo Excel gerado.','success');
+      }
+    }catch(e){setErro(e.message||String(e));toast(e.message||String(e),'error');}
+    finally{setCarregando(false);}
+  }
+  useEffect(()=>{gerar(false);},[]);
+  const supervisores=opcoes.supervisores.filter(u=>!filtros.coordenador||u.coordenador_id===filtros.coordenador);
+  const vendedores=opcoes.vendedores.filter(u=>(!filtros.coordenador||u.coordenador_id===filtros.coordenador)&&(!filtros.supervisor||u.supervisor_id===filtros.supervisor));
+  const sel=(campo,lista,rotulo,limpar)=>h(Campo,{label:rotulo},h('select',{className:'form-select',value:filtros[campo],
+    onChange:e=>setFiltros(f=>({...f,...limpar,[campo]:e.target.value}))},
+    h('option',{value:''},'Todos'),lista.map(u=>h('option',{key:u.id,value:u.id},u.nome))));
+  const t=rel?.totais;
+  const previa=(rel?.previa||[]).slice(0,200);
+  return h('div',null,
+    h('div',{className:'page-head'},
+      h('div',null,h('div',{className:'page-title'},'Relatório de Equipamentos'),
+        h('div',{className:'page-sub'},'Movimentação de equipamentos — aumento, troca, retirada e envio a cliente novo — com os motivos.'))),
+    h('div',{className:'card',style:{marginBottom:14}},
+      h('div',{style:{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(min(100%,190px),1fr))',gap:12,alignItems:'end'}},
+        h(Campo,{label:'Período — de'},h('input',{type:'date',className:'form-input',value:filtros.inicio,onChange:e=>setFiltros(f=>({...f,inicio:e.target.value}))})),
+        h(Campo,{label:'Período — até'},h('input',{type:'date',className:'form-input',value:filtros.fim,onChange:e=>setFiltros(f=>({...f,fim:e.target.value}))})),
+        sel('tipo',Object.entries(TIPOS_EQUIPAMENTO_RELATORIO).map(([id,nome])=>({id,nome})),'Tipo de movimentação',{}),
+        sel('coordenador',opcoes.coordenadores,'Coordenador',{supervisor:'',vendedor:''}),
+        sel('supervisor',supervisores,'Supervisor',{vendedor:''}),
+        sel('vendedor',vendedores,'Vendedor',{})),
+      h('div',{className:'page-sub',style:{margin:'10px 0'}},'Sem filtro, o relatório traz tudo. O período considera a data em que a solicitação foi aberta (ou em que a demanda de cliente novo foi criada); vendedor, supervisor e coordenador são os da carteira atual do cliente.'),
+      h('div',{style:{display:'flex',gap:8,flexWrap:'wrap'}},
+        h('button',{className:'btn btn-secondary',disabled:carregando,onClick:()=>gerar(false)},carregando?'Carregando…':'Atualizar prévia'),
+        h('button',{className:'btn btn-primary',disabled:carregando,onClick:()=>gerar(true)},'↓ Exportar Excel'),
+        h('button',{className:'btn btn-secondary',disabled:carregando,onClick:()=>setFiltros(vazio)},'Limpar filtros'))),
+    erro&&h('div',{className:'card',role:'alert',style:{marginBottom:14}},'Não foi possível gerar o relatório: '+erro),
+    t&&h('div',{className:'card',style:{marginBottom:14,display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(min(100%,150px),1fr))',gap:12}},
+      [['Movimentações',t.total],['Aumento',t.aumento],['Troca',t.troca],['Retirada',t.retirada],['Envio a cliente novo',t.cliente_novo]]
+        .map(([rotulo,valor])=>h('div',{key:rotulo},h('div',{style:{fontSize:12,color:'var(--text-muted)'}},rotulo),h('div',{style:{fontWeight:700,fontSize:17}},valor)))),
+    rel&&h('div',{className:'card'},
+      h('div',{className:'section-title'},'Prévia das movimentações (mais recentes primeiro)'),
+      !previa.length?h('div',{className:'empty-state'},'Nenhuma movimentação de equipamento encontrada com esses filtros.')
+      :h('div',{className:'table-wrap',style:{overflow:'auto',maxHeight:460}},
+        h('table',{className:'data-table'},
+          h('thead',null,h('tr',null,['Data','Solicitação','Tipo','Cliente','Equipamentos','Motivo','Situação','Entrega'].map(c=>h('th',{key:c},c)))),
+          h('tbody',null,previa.map((r,i)=>h('tr',{key:i},
+            h('td',null,r.data),h('td',null,r.codigo),h('td',null,r.tipo),h('td',null,r.cliente),
+            h('td',{style:{minWidth:220,whiteSpace:'normal'}},r.equipamentos),h('td',{style:{minWidth:220,whiteSpace:'normal'}},r.motivo),
+            h('td',null,r.situacao),h('td',null,r.entrega)))))),
+      rel.previa.length>previa.length&&h('div',{className:'page-sub',style:{marginTop:8}},'Mostrando '+previa.length+' de '+rel.previa.length+' movimentações. O Excel traz todas.')));
+}
 function PaginaRelatoriosAdmVendas({profile,relatorio,onAbrir}){
   if(!['adm_vendas','gestao_adm_vendas','admin'].includes(profile.papel))return h('div',{className:'card'},'Acesso restrito à Administração de Vendas.');
   if(relatorio==='bonificacoes')return h(RelatorioBonificacoes);
-  const relatorios=[{id:'relatorio_bonificacoes',titulo:'Bonificações',descricao:'Resumo por cliente, produto e mês e toda a movimentação das solicitações (abertura, aprovações, reprovações, pedido e conclusão), em Excel.'}];
+  if(relatorio==='equipamentos')return h(RelatorioEquipamentos);
+  const relatorios=[{id:'relatorio_bonificacoes',titulo:'Bonificações',descricao:'Resumo por cliente, produto e mês e toda a movimentação das solicitações (abertura, aprovações, reprovações, pedido e conclusão), em Excel.'},
+    {id:'relatorio_equipamentos',titulo:'Equipamentos',descricao:'Movimentação de equipamentos (aumento, troca, retirada e envio a cliente novo) com os motivos, os itens, a entrega e o histórico de aprovação, em Excel.'}];
   return h('div',null,
     h('div',{className:'page-head'},h('div',null,h('div',{className:'page-title'},'Relatórios'),
       h('div',{className:'page-sub'},'Administração de Vendas · escolha um relatório para abrir.'))),
@@ -14052,6 +14283,7 @@ function App() {
   else if (paginaAtual === 'relatorios_admin') conteudo = h(PaginaRelatoriosAdmin,{profile});
   else if (paginaAtual === 'relatorios_adm_vendas') conteudo = h(PaginaRelatoriosAdmVendas,{profile,onAbrir:setPagina});
   else if (paginaAtual === 'relatorio_bonificacoes') conteudo = h(PaginaRelatoriosAdmVendas,{profile,relatorio:'bonificacoes'});
+  else if (paginaAtual === 'relatorio_equipamentos') conteudo = h(PaginaRelatoriosAdmVendas,{profile,relatorio:'equipamentos'});
   else if (paginaAtual === 'importacao') conteudo = h(PaginaImportacao, { profile });
   else if (paginaAtual === 'config_modulos') conteudo = h(PaginaConfiguracaoModulos,{onUsuarios:()=>setPagina('administracao')});
   else if (paginaAtual === 'administracao') conteudo = h(PaginaAdmin, { profile });
