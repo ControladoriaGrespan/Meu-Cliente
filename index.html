@@ -1697,7 +1697,7 @@ function PaginaEmissao({ profile, onSaved, fichaAjuste, onCancel }) {
       bonificacao_modalidade: Number(f.bonificacao_percentual)>0 ? f.bonificacao_modalidade : null,
       observacoes: f.observacoes.trim() || null,
     };
-    let nova, error;
+    let nova, error, etapaReenvio;
     if (fichaAjuste) {
       const original = fichaAjuste.ficha;
       // Forno gravado no formato antigo (sem quantidade por modelo): mantém se o vendedor não informou os modelos.
@@ -1711,6 +1711,7 @@ function PaginaEmissao({ profile, onSaved, fichaAjuste, onCancel }) {
       error = r.error && /mc_reenviar_ficha_ajustada|schema cache/i.test(r.error.message || '')
         ? { message: 'O reenvio de ficha ajustada ainda não está disponível no banco (migração 20261125_fluxo_ajuste_ficha.sql).' } : r.error;
       nova = { ...original, ...dados };
+      etapaReenvio = typeof r.data === 'string' ? r.data : null;
     } else {
       const r = await sb.from('fichas_clientes').insert({ vendedor_id: profile.id, ...dados }).select().single();
       error = r.error; nova = r.data;
@@ -1734,7 +1735,10 @@ function PaginaEmissao({ profile, onSaved, fichaAjuste, onCancel }) {
     if (fichaAjuste) {
       // A tela de ajuste fecha em seguida; avisos com mais de um destinatário ficam no painel de WhatsApp pendentes.
       if (varios.length) agendarAvisoWhats(varios, varios[0]._msg);
-      toast('Ficha ajustada e reenviada. A aprovação recomeça do início da fila.', 'success');
+      // O banco decide: só endereço de entrega/documentos volta para a etapa que devolveu; o resto recomeça a fila.
+      toast(etapaReenvio && etapaReenvio === fichaAjuste.recusa.etapa
+        ? 'Ficha ajustada e reenviada. Ela voltou para a etapa que devolveu: ' + (ROLE_LABELS[etapaReenvio] || etapaReenvio) + '.'
+        : 'Ficha ajustada e reenviada. A aprovação recomeça do início da fila.', 'success');
       onSaved();
       return;
     }
@@ -1760,7 +1764,7 @@ function PaginaEmissao({ profile, onSaved, fichaAjuste, onCancel }) {
     fichaAjuste && h('div', { className: 'card', style: { borderColor: 'var(--accent)' } },
       h('strong', null, 'Ficha devolvida para ajuste · ' + (ROLE_LABELS[fichaAjuste.recusa.etapa] || fichaAjuste.recusa.etapa)),
       linhaInfo('Motivo', fichaAjuste.recusa.observacao || 'Sem observação registrada'),
-      h('div', { className: 'page-sub' }, 'Corrija o que for preciso e reenvie. A aprovação recomeça do início da fila.')),
+      h('div', { className: 'page-sub' }, 'Corrija o que for preciso e reenvie. Se você alterar Dados Básicos, Negociação Comercial, Equipamentos ou Observações, a aprovação recomeça do início da fila. Se alterar só o Endereço de Entrega ou os Documentos, a ficha volta para a etapa que devolveu.')),
 
     destinatarios.length > 0 && h('div', { className: 'card', style: { borderColor: 'var(--accent)' } },
       h('div', { className: 'card-title' }, 'Avisar no WhatsApp'),
