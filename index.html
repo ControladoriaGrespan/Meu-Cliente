@@ -2313,6 +2313,7 @@ function baixarFichaPDF(f) {
 }
 
 function fichaAprovadaDiretoria(f){
+  if(f.cancelada_em)return false;
   return (f.ficha_aprovacoes||[]).some(a=>a.etapa==='diretoria'&&a.status==='aprovado');
 }
 
@@ -2873,12 +2874,24 @@ function EditorQuantidadesFicha({ficha,onClose,onSalvar}){
     h('div',{className:'form-grid'},[...quantidadesCampos,['esteiras_quantidade','Esteiras'],['assadeiras_quantidade','Assadeiras']].map(([k,n])=>campo(k,n))));
 }
 
-function DetalheFicha({ ficha, onClose, onCorrigirQuantidades, onPrazoContratoSalvo, usuarioId, onReenviada, onAjustar }) {
+function DetalheFicha({ ficha, onClose, onCorrigirQuantidades, onPrazoContratoSalvo, usuarioId, onReenviada, onAjustar, onCancelada }) {
   const toast = useToast();
   const f = ficha;
   const endereco = [f.rua, f.numero, f.bairro, f.cidade, f.estado].filter(Boolean).join(', ');
   const podeAnexar=!!usuarioId&&usuarioId===f.vendedor_id;
-  const recusa=(f.ficha_aprovacoes||[]).find(a=>a.status==='reprovado');
+  // Ficha cancelada pelo Administrador não volta ao fluxo: sem ajuste nem reenvio.
+  const recusa=f.cancelada_em?null:(f.ficha_aprovacoes||[]).find(a=>a.status==='reprovado');
+  const [cancelando,setCancelando]=useState(null);
+  async function confirmarCancelamentoFicha(){
+    const motivo=(cancelando?.motivo||'').trim();
+    if(!motivo)return toast('Informe o motivo do cancelamento.','error');
+    setCancelando(a=>a?{...a,salvando:true}:a);
+    const r=await sb.rpc('mc_cancelar_ficha',{p_ficha:f.id,p_motivo:motivo});
+    if(r.error){setCancelando(a=>a?{...a,salvando:false}:a);return toast('Não foi possível cancelar a ficha: '+r.error.message,'error');}
+    setCancelando(null);
+    toast('Ficha cancelada.','success');
+    onCancelada?.();
+  }
   // Recusa com ajuste: o vendedor edita a ficha inteira e a aprovação recomeça do início.
   const podeAjustar=podeAnexar&&!!onAjustar&&recusaPermiteAjuste(recusa);
   const rotuloEtapa=etapa=>ETAPAS.find(e=>e.key===etapa)?.label||etapa;
@@ -2994,9 +3007,26 @@ function DetalheFicha({ ficha, onClose, onCorrigirQuantidades, onPrazoContratoSa
       h('button', { key:'pdf', className:'btn btn-secondary', onClick: () => baixarFichaPDF(f) }, '↓ Baixar Ficha'),
       fichaAprovadaDiretoria(f) && (f.contrato || Number(f.verbas_acordo||0)>0 || Number(f.bonificacao_percentual||0)>0) && h('button',{key:'contrato',className:'btn btn-primary',onClick:()=>solicitarAssinaturaContrato(f)},f.contrato?'Gerar minuta — Contrato SIM':'Gerar minuta — Acordo NÃO'),
       fichaAprovadaDiretoria(f) && (f.contrato || Number(f.verbas_acordo||0)>0 || Number(f.bonificacao_percentual||0)>0) && h('button',{key:'contrato-word',className:'btn btn-secondary',onClick:()=>solicitarContratoWord(f)},'↓ Baixar minuta Word'),
+      onCancelada && !f.cancelada_em && h('button',{key:'cancelar-ficha',className:'btn btn-danger',disabled:enviandoDocs,
+        onClick:()=>setCancelando({motivo:'',salvando:false})},'Cancelar ficha'),
       h('button', { key:'fechar', className: 'btn btn-secondary', disabled:enviandoDocs, onClick: onClose }, 'Fechar')
     ].filter(Boolean)
   },
+    f.cancelada_em && h('div',{className:'card',role:'status',style:{marginBottom:14,borderColor:'var(--danger)'}},
+      h('strong',{style:{color:'var(--danger)'}},'Ficha cancelada em '+fmtData(f.cancelada_em)),
+      linhaInfo('Motivo',f.cancelamento_motivo||'Sem motivo registrado')),
+    cancelando && h(Modal,{
+      titulo:'Cancelar ficha',
+      sub:codigoAuditoria(f,'FIC')+' · '+(f.razao_social||''),
+      onClose:()=>!cancelando.salvando&&setCancelando(null),
+      acoes:h(React.Fragment,null,
+        h('button',{className:'btn btn-secondary',disabled:cancelando.salvando,onClick:()=>setCancelando(null)},'Voltar'),
+        h('button',{className:'btn btn-danger',disabled:cancelando.salvando,onClick:confirmarCancelamentoFicha},cancelando.salvando?'Cancelando...':'Confirmar cancelamento'))
+    },
+      h('div',{className:'page-sub',style:{marginBottom:10}},'Use para ficha cadastrada em duplicidade ou por engano. A ficha sai das filas de aprovação e não pode ser reenviada. Nada é apagado e o cancelamento não pode ser desfeito pela tela. Fichas que já geraram entrega de equipamentos, contrato de comodato ou acordo de bonificação não podem ser canceladas.'),
+      h(Campo,{label:'Motivo do cancelamento',obrigatorio:true},
+        h('textarea',{className:'form-textarea',rows:3,maxLength:1000,value:cancelando.motivo,autoFocus:true,
+          onChange:e=>setCancelando(a=>a?{...a,motivo:e.target.value}:a)}))),
     h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: 20 } },
       h('div', null,
         h('div', { className: 'section-title' }, 'Dados Básicos'),
@@ -3196,6 +3226,7 @@ function PaginaFichas({ profile, ehPreview, onChanged }) {
         onReenviada:()=>{setDetalhe(null);carregar();onChanged?.();},
         onAjustar:ehPreview?undefined:(ficha,recusa)=>{setDetalhe(null);setAjustando({ficha,recusa});},
         onCorrigirQuantidades:profile.papel==='admin'?()=>setCorrigindo(true):undefined,
+        onCancelada:profile.papel==='admin'&&!ehPreview?()=>{setDetalhe(null);carregar();onChanged?.();}:undefined,
         onPrazoContratoSalvo:profile.papel==='admin'?prazo=>{
           const atualizar=f=>f?.id===detalhe.id?{...f,contrato_prazo_meses:prazo}:f;
           setDetalhe(atualizar);
@@ -3222,7 +3253,9 @@ function PaginaFichas({ profile, ehPreview, onChanged }) {
                   .map(c => h('th', { key: c }, c)))),
               h('tbody', null,
                 filtradas.map(f => h('tr', { key: f.id, style: { cursor: 'pointer' }, onClick: () => setDetalhe(f) },
-                  h('td', { className: 'strong' }, f.razao_social),
+                  h('td', { className: 'strong' }, f.razao_social,
+                    f.cancelada_em && h('span', { className: 'badge', title: f.cancelamento_motivo || '',
+                      style: { marginLeft: 8, background: 'var(--danger-bg)', color: 'var(--danger)' } }, 'Cancelada')),
                   h('td', { className: 'mono' }, f.cnpj_cpf || '—'),
                   h('td', null, (f.usuarios && f.usuarios.nome) || '—'),
                   h('td', null, (f.cidade || '—') + (f.estado ? '/' + f.estado : '')),
