@@ -1982,6 +1982,25 @@ function PaginaEmissao({ profile, onSaved, fichaAjuste, onCancel }) {
 // =====================================================================
 // DETALHE DA FICHA (modal reaproveitado em varias telas)
 // =====================================================================
+// Parecer desfavorável ("Aviso") da Análise de Crédito: vale enquanto a análise estiver concluída.
+function parecerCreditoDesfavoravel(f) {
+  if (!f || f.parecer_credito !== 'desfavoravel') return false;
+  const etapa = (f.ficha_aprovacoes || []).find(a => a && a.etapa === 'analise_credito');
+  return !etapa || !etapa.status || etapa.status === 'aprovado';
+}
+function blocoParecerCredito(f) {
+  return h('div', { role: 'alert', style: { margin: '0 0 12px', padding: '10px 12px', borderRadius: 8, background: '#fee2e2', border: '1px solid #fca5a5', color: '#7f1d1d', fontSize: 13 } },
+    h('div', { style: { fontWeight: 700, marginBottom: 6 } }, '⚠ Parecer desfavorável da Análise de Crédito'),
+    h('div', { style: { whiteSpace: 'pre-wrap', marginBottom: 6 } }, h('b', null, 'Motivo: '), f.observacoes_credito || 'não informado'),
+    h('div', null, h('b', null, 'Crédito liberado: '), fmtMoeda(f.credito_liberado),
+      ' · ', h('b', null, 'Condição: '), f.condicao_pagamento_credito || '—',
+      ' · ', h('b', null, 'Risco: '), f.risco_credito || '—',
+      f.analise_credito_em ? ' · Análise em ' + fmtData(f.analise_credito_em) : ''));
+}
+function rotuloPrazoComercial(f) {
+  const v = String(f.prazo_pagamento || '').trim();
+  return /^\d+$/.test(v) ? v + ' dia(s)' : v;
+}
 function linhaInfo(label, valor) {
   if (valor === null || valor === undefined || valor === '' || valor === '—') return null;
   return h('div', { style: { display: 'flex', gap: 8, fontSize: 13, padding: '3px 0', alignItems: 'baseline' } },
@@ -2628,7 +2647,7 @@ function gerarContratoPDF(f,salvar=true,formato='pdf'){
   const intro=Number(f.verba_introducao||0),meses=Number(f.duracao_verba||0);
   const percentual=Number(f.bonificacao_percentual||0);
   const temIntro=intro>0,temNeg=percentual>0,temBonificacao=temIntro||temNeg;
-  const prazo=String(f.condicao_pagamento_credito||f.prazo_pagamento||'a definir na ficha de crédito');
+  const prazo=String(f.prazo_pagamento_final||f.condicao_pagamento_credito||f.prazo_pagamento||'a definir na ficha de crédito');
   const dataAtual=new Date(),ano=dataAtual.getFullYear();
   const endereco=[f.rua,f.numero,f.bairro,f.cidade,f.estado,f.cep].filter(Boolean).join(', ');
   const representante=String(f.representante_nome||'Representante legal não informado');
@@ -3105,11 +3124,13 @@ function DetalheFicha({ ficha, onClose, onCorrigirQuantidades, onPrazoContratoSa
       h('div', null,
         f.credito_liberado && h('div', { style: { marginBottom: 12 } },
           h('div', { className: 'section-title' }, 'Análise de Crédito'),
+          f.parecer_credito==='desfavoravel'&&linhaInfo('Parecer', 'Desfavorável (aviso da Análise de Crédito)'),
           linhaInfo('Crédito liberado', fmtMoeda(f.credito_liberado)),
           linhaInfo('Condição pagamento', f.condicao_pagamento_credito),
           linhaInfo('Risco de crédito',f.risco_credito),
           linhaInfo('Observações crédito', f.observacoes_credito),
-          linhaInfo('Data análise', fmtData(f.analise_credito_em))),
+          linhaInfo('Data análise', fmtData(f.analise_credito_em)),
+          f.prazo_pagamento_final&&linhaInfo('Prazo definido pela Diretoria', f.prazo_pagamento_final+(f.prazo_pagamento_origem==='comercial'?' (indicado pelo Comercial)':f.prazo_pagamento_origem==='analise_credito'?' (Análise de Crédito)':''))),
         h('div', { className: 'section-title' }, 'Equipamentos'),
         linhaInfo('Necessidade', resumoEquipamentos(f)),
         onCorrigirQuantidades&&f.precisa_equipamento&&h('button',{className:'btn btn-secondary btn-sm',onClick:onCorrigirQuantidades},'Corrigir quantidades'),
@@ -4115,6 +4136,10 @@ function PaginaPendencias({ profile, visao, ehPreview, onChanged }) {
     // Recusas que devolvem a ficha ao vendedor para ajuste precisam dizer o que ajustar.
     const devolveParaAjuste=status==='ajuste'||(status==='reprovado'&&['supervisor','coordenador'].includes(ap.etapa));
     if(devolveParaAjuste&&!obs.trim()) return toast('Informe na observação o que o vendedor precisa ajustar.','error');
+    const escolhePrazo=ap.etapa==='diretoria'&&status==='aprovado'&&!!String(ap.fichas_clientes.condicao_pagamento_credito||'').trim();
+    if(escolhePrazo&&!decidindo.prazo) return toast('Escolha o prazo de pagamento que vale para o cliente.','error');
+    // Parecer desfavorável da Análise de Crédito: aprovar exige uma segunda confirmação.
+    if(status==='aprovado'&&parecerCreditoDesfavoravel(ap.fichas_clientes)&&!decidindo.certeza){setDecidindo({...decidindo,certeza:true});return;}
     const winRef=preAbrirJanelaWhats();
     if(status==='ajuste'){
       const {error:erroAjuste}=await sb.rpc('mc_solicitar_ajuste_ficha',{p_aprovacao:ap.id,p_observacao:obs.trim()});
@@ -4128,8 +4153,16 @@ function PaginaPendencias({ profile, visao, ehPreview, onChanged }) {
       toast('Ficha devolvida ao vendedor para ajuste.','info');carregar();onChanged&&onChanged();
       return;
     }
-    if(ap.etapa==='diretoria'&&status==='aprovado'&&ap.fichas_clientes.precisa_equipamento){
-      const {error:x}=await sb.from('fichas_clientes').update({equipamento_condicao_manutencao:condicaoDiretoria}).eq('id',ap.ficha_id); if(x){if(winRef)winRef.close();return toast(x.message,'error');}
+    if(ap.etapa==='diretoria'&&status==='aprovado'){
+      const campos={};
+      if(ap.fichas_clientes.precisa_equipamento)campos.equipamento_condicao_manutencao=condicaoDiretoria;
+      if(escolhePrazo){
+        campos.prazo_pagamento_origem=decidindo.prazo;
+        campos.prazo_pagamento_final=decidindo.prazo==='comercial'?rotuloPrazoComercial(ap.fichas_clientes):String(ap.fichas_clientes.condicao_pagamento_credito).trim();
+      }
+      if(Object.keys(campos).length){
+        const {error:x}=await sb.from('fichas_clientes').update(campos).eq('id',ap.ficha_id); if(x){if(winRef)winRef.close();return toast(x.message,'error');}
+      }
     }
     const {error}=await sb.rpc('decidir_ficha_workflow',{
       p_aprovacao_id:ap.id,
@@ -4552,7 +4585,25 @@ function PaginaPendencias({ profile, visao, ehPreview, onChanged }) {
       onSaved: (avisos) => { setDestinatarios(avisos); setDecidindo(null); carregar(); onChanged?.(); }
     }),
 
-    decidindo && !decidindo.anCredito && h(Modal, {
+    decidindo && !decidindo.anCredito && decidindo.certeza && h(Modal, {
+      titulo: 'Tem certeza?',
+      sub: decidindo.ap.fichas_clientes.razao_social,
+      onClose: () => setDecidindo({ ...decidindo, certeza: false }),
+      acoes: [
+        h('button', { key: 'v', className: 'btn btn-secondary', onClick: () => setDecidindo({ ...decidindo, certeza: false }) }, 'Voltar'),
+        h('button', { key: 'ok', className: 'btn btn-success', onClick: confirmar }, 'Sim, aprovar mesmo assim')
+      ]
+    },
+      h('div', { style: { fontSize: 14, marginBottom: 12 } }, 'A Análise de Crédito encaminhou esta ficha com ',
+        h('b', null, 'parecer desfavorável'), '. Confira as informações antes de aprovar como ' + (ROLE_LABELS[decidindo.ap.etapa] || decidindo.ap.etapa) + '.'),
+      blocoParecerCredito(decidindo.ap.fichas_clientes),
+      decidindo.prazo && linhaInfo('Prazo escolhido', decidindo.prazo === 'comercial'
+        ? rotuloPrazoComercial(decidindo.ap.fichas_clientes) + ' (indicado pelo Comercial)'
+        : decidindo.ap.fichas_clientes.condicao_pagamento_credito + ' (Análise de Crédito)'),
+      decidindo.ap.etapa === 'diretoria' && decidindo.ap.fichas_clientes.precisa_equipamento && linhaInfo('Estado do equipamento', condicaoDiretoria),
+      obs.trim() && linhaInfo('Sua observação', obs.trim())),
+
+    decidindo && !decidindo.anCredito && !decidindo.certeza && h(Modal, {
       titulo: decidindo.status === 'ajuste' ? 'Solicitar ajuste da ficha'
         : (decidindo.status === 'aprovado' ? 'Aprovar' : 'Reprovar')
         + (decidindo.solAp ? ' solicitação' : ' ficha'),
@@ -4577,6 +4628,15 @@ function PaginaPendencias({ profile, visao, ehPreview, onChanged }) {
             : decidindo.status === 'aprovado' ? 'Confirmar aprovação' : 'Confirmar reprovação')
       ]
     },
+      decidindo.ap && parecerCreditoDesfavoravel(decidindo.ap.fichas_clientes) && blocoParecerCredito(decidindo.ap.fichas_clientes),
+      decidindo.ap && decidindo.ap.etapa==='diretoria' && decidindo.status==='aprovado' && String(decidindo.ap.fichas_clientes.condicao_pagamento_credito||'').trim() && h('div',{className:'card',style:{marginBottom:12}},
+        h('div',{className:'section-title'},'Prazo de pagamento'),
+        h('div',{className:'page-sub',style:{marginBottom:10}},'Escolha qual prazo vale para o cliente.'),
+        [['comercial','Indicado pelo Comercial',rotuloPrazoComercial(decidindo.ap.fichas_clientes)||'não informado'],
+         ['analise_credito','Análise de Crédito',decidindo.ap.fichas_clientes.condicao_pagamento_credito]].map(([id,rotulo,valor])=>
+          h('label',{key:id,style:{display:'flex',gap:8,alignItems:'center',padding:'6px 0',cursor:'pointer',fontSize:14}},
+            h('input',{type:'radio',name:'prazo_diretoria',checked:decidindo.prazo===id,onChange:()=>setDecidindo({...decidindo,prazo:id})}),
+            h('span',null,h('b',null,rotulo+': '),valor)))),
       decidindo.ap && decidindo.ap.etapa==='diretoria' && decidindo.status==='aprovado' && decidindo.ap.fichas_clientes.precisa_equipamento && h('div',{className:'card',style:{marginBottom:12}},
         h('div',{className:'section-title'},'Confirmação do equipamento'),
         h('div',{className:'page-sub',style:{marginBottom:10}},'A Diretoria confirma apenas se o equipamento será Novo ou Usado. O agendamento da entrega será feito posteriormente pela Manutenção.'),
@@ -4681,6 +4741,7 @@ function PaginaPendencias({ profile, visao, ehPreview, onChanged }) {
             h('div', { style: { marginBottom: 12 } }, h(StepperGenerico, { aprovacoes: f.ficha_aprovacoes, atualId:ap.id }),
               etapa==='financeiro'&&h('span',{className:'badge badge-blue'},
                 ap.etapa==='analise_credito'?'Análise de Crédito':'Aprovação financeira')),
+            ap.etapa!=='analise_credito'&&parecerCreditoDesfavoravel(f)&&blocoParecerCredito(f),
             h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(300px, 1fr))', gap: '2px 24px', marginBottom: 14, alignItems: 'start' } },
               linhaInfo('Vendedor', f.usuarios && f.usuarios.nome),
               linhaInfo('Cidade', (f.cidade || '') + (f.estado ? '/' + f.estado : '')),
@@ -8498,23 +8559,28 @@ function ModalAnaliseCredito({ aprovacao, podeAprovarFinanceiro, onClose, onSave
   const [risco,setRisco]=useState('');
   const [obs, setObs] = useState('');
   const [salvando, setSalvando] = useState(false);
-  async function salvar(aprovarFinanceiro){
+  async function salvar(aprovarFinanceiro,aviso){
     if(salvando)return;
     const valor=moedaParaNumero(credito);
     if(!Number.isFinite(valor)||valor<=0)return toast('Informe o crédito liberado.','error');
     if(!condicao.trim())return toast('Informe a condição de pagamento.','error');
     if(!risco)return toast('Informe o risco de crédito.','error');
+    if(aviso&&!obs.trim())return toast('Informe nas observações o motivo do parecer desfavorável.','error');
 
     setSalvando(true);
     const winRef=preAbrirJanelaWhats();
-    const {data:ordem,error}=await sb.rpc('mc_registrar_analise_credito_ficha',{
-      p_aprovacao:aprovacao.id,p_credito:valor,p_condicao:condicao.trim(),p_risco:risco,
-      p_observacoes:obs.trim()||null,p_aprovar_financeiro:aprovarFinanceiro
-    });
+    const {data:ordem,error}=aviso
+      ? await sb.rpc('mc_registrar_aviso_credito_ficha',{
+          p_aprovacao:aprovacao.id,p_credito:valor,p_condicao:condicao.trim(),p_risco:risco,p_motivo:obs.trim()})
+      : await sb.rpc('mc_registrar_analise_credito_ficha',{
+          p_aprovacao:aprovacao.id,p_credito:valor,p_condicao:condicao.trim(),p_risco:risco,
+          p_observacoes:obs.trim()||null,p_aprovar_financeiro:aprovarFinanceiro
+        });
     if(error){
       setSalvando(false);
       if(winRef&&!winRef.closed)winRef.close();
-      return toast(error.message,'error');
+      return toast(/mc_registrar_aviso_credito_ficha|schema cache/i.test(error.message||'')
+        ?'O Aviso ainda não está disponível no banco (migração 20261209_parecer_desfavoravel_credito.sql).':error.message,'error');
     }
 
     let avisos=[];
@@ -8525,8 +8591,9 @@ function ModalAnaliseCredito({ aprovacao, podeAprovarFinanceiro, onClose, onSave
       console.warn('Aviso da análise de crédito:',error);
     }
     setSalvando(false);
-    toast(aprovarFinanceiro?'Análise de crédito concluída. Ficha encaminhada à Diretoria.':
-      'Análise de crédito concluída. Ficha liberada para o Financeiro.','success');
+    toast(aviso?'Parecer desfavorável registrado. Ficha encaminhada ao Financeiro.':
+      aprovarFinanceiro?'Análise de crédito concluída. Ficha encaminhada à Diretoria.':
+      'Análise de crédito concluída. Ficha liberada para o Financeiro.',aviso?'info':'success');
     onSaved(avisos);
   }
 
@@ -8536,6 +8603,9 @@ function ModalAnaliseCredito({ aprovacao, podeAprovarFinanceiro, onClose, onSave
     onClose:()=>{if(!salvando)onClose();},
     acoes: [
       h('button',{key:'c',className:'btn btn-secondary',onClick:onClose,disabled:salvando},'Cancelar'),
+      h('button',{key:'aviso',className:'btn btn-danger',disabled:salvando,
+        title:'Registra parecer desfavorável, com o motivo nas observações, e encaminha a ficha ao Financeiro',
+        onClick:()=>salvar(false,true)},'⚠ Aviso'),
       h('button',{key:'ok',className:podeAprovarFinanceiro?'btn btn-secondary':'btn btn-primary',
         onClick:()=>salvar(false),disabled:salvando},salvando?'Salvando...':'Concluir análise e liberar para Financeiro'),
       podeAprovarFinanceiro&&h('button',{key:'ambas',className:'btn btn-success',
@@ -8554,7 +8624,8 @@ function ModalAnaliseCredito({ aprovacao, podeAprovarFinanceiro, onClose, onSave
       h('div', { style: { gridColumn: '1 / -1' } },
         h(Campo, { label: 'Observações' },
           h('textarea', { className: 'form-textarea', rows: 3, value: obs,
-            onChange: e => setObs(e.target.value) })))));
+            onChange: e => setObs(e.target.value) })),
+        h('div',{className:'page-sub',style:{marginTop:8}},'Botão "Aviso": salva a análise como Parecer Desfavorável e envia a ficha ao Financeiro. Nesse caso, escreva o motivo nas observações.'))));
 }
 
 const PROPRIEDADES_CAMINHAO={manutencao:'Manutenção',logistica:'Logística'};
