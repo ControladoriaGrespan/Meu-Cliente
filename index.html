@@ -142,6 +142,7 @@ body { font-family: 'DM Sans', sans-serif; background: var(--bg-deep); color: va
 /* KPI */
 .kpi-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px; margin-bottom: 16px; }
 .kpi-card { background: var(--bg-card); border: 1px solid var(--border); border-radius: var(--radius); padding: 14px; min-height: 92px; display: flex; flex-direction: column; justify-content: space-between; }
+.linha-clicavel{cursor:pointer}.linha-clicavel:hover td,.linha-clicavel:focus td{background:rgba(37,99,235,.08)}
 .kpi-clicavel { cursor: pointer; transition: border-color .15s, box-shadow .15s; }
 .kpi-clicavel:hover, .kpi-clicavel:focus-visible { border-color: var(--accent); box-shadow: 0 2px 10px rgba(0,0,0,.08); outline: none; }
 .kpi-icon { font-size: 15px; width: 28px; height: 28px; border-radius: 7px; display: flex; align-items: center; justify-content: center; margin-bottom: 6px; }
@@ -1144,8 +1145,10 @@ function PopupKpi({ popup, onClose }) {
   const [busca, setBusca] = useState('');
   const todas = popup.linhas || [];
   const t = busca.trim().toLowerCase();
-  const linhas = t ? todas.filter(l => l.some(c => String(c ?? '').toLowerCase().includes(t))) : todas;
+  const indexadas = todas.map((l, i) => ({ l, i }));
+  const linhas = t ? indexadas.filter(x => x.l.some(c => String(c ?? '').toLowerCase().includes(t))) : indexadas;
   const mostradas = linhas.slice(0, 500);
+  const clicar = popup.aoClicarLinha;
   return h(Modal, { titulo: popup.titulo, sub: popup.sub, largo: true, onClose,
     acoes: h('button', { className: 'btn btn-secondary', onClick: onClose }, 'Fechar') },
     popup.nota && h('div', { className: 'page-sub', style: { marginBottom: 10 } }, popup.nota),
@@ -1156,7 +1159,10 @@ function PopupKpi({ popup, onClose }) {
       : h('div', { className: 'table-wrap', style: { overflow: 'auto', maxHeight: '55vh' } },
           h('table', { className: 'data-table' },
             h('thead', null, h('tr', null, popup.colunas.map(c => h('th', { key: c }, c)))),
-            h('tbody', null, mostradas.map((l, i) => h('tr', { key: i }, l.map((c, j) => h('td', { key: j }, c ?? '—'))))))),
+            h('tbody', null, mostradas.map(x => h('tr', clicar
+              ? { key: x.i, className: 'linha-clicavel', tabIndex: 0, title: 'Clique para abrir o detalhe', onClick: () => clicar(x.i),
+                  onKeyDown: e => { if (e.key === 'Enter') clicar(x.i); } }
+              : { key: x.i }, x.l.map((c, j) => h('td', { key: j }, c ?? '—'))))))),
     linhas.length > mostradas.length && h('div', { className: 'page-sub', style: { marginTop: 8 } },
       'Mostrando ' + mostradas.length + ' de ' + linhas.length + ' registros. Use a busca para refinar.'));
 }
@@ -7070,11 +7076,85 @@ function resumoDashManutencao(lista){
   const dias=concl.map(d=>Number(d.dias)||0);
   return {demandas:lista.length,clientes:new Set(lista.map(d=>d.cliente_chave)).size,
     equipamentos:lista.reduce((a,d)=>a+(Number(d.equipamentos)||0),0),
+    acessorios:lista.reduce((a,d)=>a+(Number(d.acessorios)||0),0),
     concluidas:concl.length,abertas:lista.length-concl.length,
     media:dias.length?dias.reduce((a,b)=>a+b,0)/dias.length:null,
     menor:dias.length?Math.min(...dias):null,maior:dias.length?Math.max(...dias):null};
 }
-function PaginaDashboardManutencao(){
+// Detalhe de uma demanda do dashboard: itens, aprovações e entregas. Consulta apenas.
+function DetalheDemandaManutencao({demanda,podeVerFicha,onClose}){
+  const toast=useToast();
+  const d=demanda;
+  const [ficha,setFicha]=useState(null);
+  const [abrindo,setAbrindo]=useState(false);
+  const num=v=>Number(v||0).toLocaleString('pt-BR');
+  const quando=t=>t?String(t).slice(0,10).split('-').reverse().join('/')+(String(t).length>10?' '+String(t).slice(11,16):''):'—';
+  const tipoNome=(TIPOS_DASH_MANUTENCAO.find(t=>t[0]===d.tipo)||[])[1]||d.tipo;
+  const itens=Array.isArray(d.itens_lista)?d.itens_lista:[];
+  const ehTroca=d.tipo==='troca';
+  async function abrirFicha(){
+    setAbrindo(true);
+    const {data,error}=await sb.from('fichas_clientes')
+      .select('*, usuarios:vendedor_id(nome), ficha_aprovacoes(id, etapa, status, decidido_em, observacao, ajuste_solicitado_em)')
+      .eq('id',d.ficha_id).maybeSingle();
+    setAbrindo(false);
+    if(error||!data)return toast('Não foi possível abrir a ficha'+(error?': '+error.message:'.'),'error');
+    setFicha(data);
+  }
+  const tabelaItens=(rotulo,lista)=>h('div',{style:{marginTop:14}},
+    h('div',{className:'section-title'},rotulo),
+    lista.length
+      ? h('div',{className:'table-wrap'},h('table',{className:'data-table'},
+          h('thead',null,h('tr',null,['Item','Qtde','Patrimônio','Conta como'].map(c=>h('th',{key:c},c)))),
+          h('tbody',null,lista.map((it,i)=>h('tr',{key:i},
+            h('td',{className:'strong'},it.equipamento||'—'),
+            h('td',{className:'mono'},num(it.quantidade)),
+            h('td',{className:'mono'},it.patrimonio||'—'),
+            h('td',null,it.movimento==='coletar'?'Coleta (não soma)':it.acessorio?'Esteira/assadeira':'Equipamento'))))))
+      : h('div',{className:'page-sub'},'Nenhum item informado.'));
+  if(ficha)return h(DetalheFicha,{ficha,onClose:()=>setFicha(null)});
+  return h(Modal,{titulo:(d.codigo||'Demanda')+' — '+tipoNome,
+    sub:[d.cliente_codigo,d.cliente].filter(Boolean).join(' — ')||'Cliente',largo:true,onClose,
+    acoes:h(React.Fragment,null,
+      d.ficha_id&&podeVerFicha&&h('button',{className:'btn btn-primary',disabled:abrindo,onClick:abrirFicha},abrindo?'Abrindo…':'Abrir ficha completa'),
+      h('button',{className:'btn btn-secondary',onClick:onClose},'Fechar'))},
+    h('div',{className:'info-grid'},
+      linhaInfo('Nome fantasia',d.nome_fantasia),
+      linhaInfo('Cidade',(d.cidade||'')+(d.estado?'/'+d.estado:'')),
+      linhaInfo('Vendedor',d.vendedor),
+      linhaInfo('Solicitante',d.solicitante),
+      linhaInfo(d.ficha_id?'Ficha criada em':'Solicitação aberta em',quando(d.aberta_em)),
+      linhaInfo('Entrada na Manutenção',quando(d.entrada_em)),
+      linhaInfo('Situação',STATUS_DASH_MANUTENCAO[d.status]||d.status),
+      linhaInfo('Conclusão',d.concluida_em?quando(d.concluida_em):null),
+      linhaInfo('Tempo de atendimento',d.dias==null?null:Number(d.dias).toLocaleString('pt-BR',{minimumFractionDigits:1,maximumFractionDigits:1})+' dia(s)'),
+      linhaInfo('Novo / Usado',d.condicao),
+      linhaInfo('Motivo',d.motivo),
+      linhaInfo('Descrição',d.descricao)),
+    h('div',{style:{marginTop:12,padding:'9px 11px',borderRadius:8,border:'1px solid var(--border)',fontSize:13}},
+      h('b',null,num(d.equipamentos)+' equipamento(s)'),' + '+num(d.acessorios)+' esteira(s)/assadeira(s) nesta demanda.'),
+    ehTroca?tabelaItens('Itens a retirar',itens.filter(i=>i.movimento==='coletar')):null,
+    ehTroca?tabelaItens('Itens a entregar',itens.filter(i=>i.movimento!=='coletar')):tabelaItens('Itens',itens),
+    h('div',{style:{marginTop:14}},h('div',{className:'section-title'},'Aprovações'),
+      (d.aprovacoes||[]).length
+        ? h('div',{className:'table-wrap'},h('table',{className:'data-table'},
+            h('thead',null,h('tr',null,['Etapa','Situação','Quem','Quando','Observação'].map(c=>h('th',{key:c},c)))),
+            h('tbody',null,d.aprovacoes.map((a,i)=>h('tr',{key:i},
+              h('td',null,ROLE_LABELS[a.etapa]||a.etapa),h('td',null,badgeStatus(a.status)),h('td',null,a.quem||'—'),
+              h('td',{className:'mono'},quando(a.decidido_em)),h('td',{style:{whiteSpace:'normal',minWidth:160}},a.observacao||'—'))))))
+        : h('div',{className:'page-sub'},'Sem aprovações registradas.')),
+    h('div',{style:{marginTop:14}},h('div',{className:'section-title'},'Entregas'),
+      (d.entregas||[]).length
+        ? h('div',{className:'table-wrap'},h('table',{className:'data-table'},
+            h('thead',null,h('tr',null,['Situação','Rota','Data prevista','Programada em','Concluída em','Observação'].map(c=>h('th',{key:c},c)))),
+            h('tbody',null,d.entregas.map((e,i)=>h('tr',{key:i},
+              h('td',null,STATUS_DASH_MANUTENCAO[e.status]||e.status),h('td',{className:'mono'},e.rota||'—'),
+              h('td',{className:'mono'},quando(e.data_prevista)),h('td',{className:'mono'},quando(e.programada_em)),
+              h('td',{className:'mono'},quando(e.concluida_em)),h('td',{style:{whiteSpace:'normal',minWidth:160}},e.observacao||'—'))))))
+        : h('div',{className:'page-sub'},'Aprovada, ainda sem entrega criada.')),
+    h('div',{className:'page-sub',style:{marginTop:12}},'Consulta apenas. Nada é alterado ao fechar esta janela.'));
+}
+function PaginaDashboardManutencao({podeVerFicha}){
   const toast=useToast();
   const isoLocal=d=>[d.getFullYear(),String(d.getMonth()+1).padStart(2,'0'),String(d.getDate()).padStart(2,'0')].join('-');
   const [filtros,setFiltros]=useState({inicio:'',fim:''});
@@ -7083,6 +7163,7 @@ function PaginaDashboardManutencao(){
   const [carregando,setCarregando]=useState(false);
   const [erro,setErro]=useState('');
   const [popup,setPopup]=useState(null);
+  const [detalhe,setDetalhe]=useState(null);
   async function carregar(f){
     if(f.inicio&&f.fim&&f.fim<f.inicio)return toast('A data final não pode ser anterior à data inicial.','error');
     setCarregando(true);setErro('');
@@ -7101,10 +7182,12 @@ function PaginaDashboardManutencao(){
   const dataBr=t=>t?String(t).slice(0,10).split('-').reverse().join('/'):'—';
   const num=(v,casas=0)=>Number(v||0).toLocaleString('pt-BR',{minimumFractionDigits:casas,maximumFractionDigits:casas});
   const diasTxt=v=>v==null?'—':num(v,1)+' dia(s)';
-  const abrir=(titulo,lista,nota)=>setPopup({titulo,sub:lista.length+' demanda(s)',nota,
-    colunas:['Código','Tipo','Cliente','Cidade','Equipamentos','Qtde','Situação','Entrada','Conclusão','Dias'],
+  const abrir=(titulo,lista,nota)=>setPopup({titulo,sub:lista.length+' demanda(s)',
+    nota:[nota,'Clique em uma linha para abrir o detalhe. Esteiras e assadeiras avulsas ficam em coluna própria e não contam como equipamento.'].filter(Boolean).join(' '),
+    aoClicarLinha:i=>setDetalhe(lista[i]),
+    colunas:['Código','Tipo','Cliente','Cidade','Itens','Equip.','Esteiras/assad.','Situação','Entrada','Conclusão','Dias'],
     linhas:lista.map(d=>[d.codigo||'—',(TIPOS_DASH_MANUTENCAO.find(t=>t[0]===d.tipo)||[])[1]||d.tipo,
-      [d.cliente_codigo,d.cliente].filter(Boolean).join(' — ')||'—',(d.cidade||'—')+(d.estado?'/'+d.estado:''),d.itens||'—',num(d.equipamentos),
+      [d.cliente_codigo,d.cliente].filter(Boolean).join(' — ')||'—',(d.cidade||'—')+(d.estado?'/'+d.estado:''),d.itens||'—',num(d.equipamentos),num(d.acessorios),
       STATUS_DASH_MANUTENCAO[d.status]||d.status,dataBr(d.entrada_em),dataBr(d.concluida_em),d.dias==null?'—':num(d.dias,1)])});
   const lista=demandas||[];
   const geral=resumoDashManutencao(lista);
@@ -7113,6 +7196,7 @@ function PaginaDashboardManutencao(){
   const numero=(valor,rotulo)=>h('div',null,h('div',{style:{fontSize:26,fontWeight:800,lineHeight:1.1}},valor),h('div',{style:{fontSize:12,color:'var(--text-muted)'}},rotulo));
   return h('div',null,
     popup&&h(PopupKpi,{popup,onClose:()=>setPopup(null)}),
+    detalhe&&h(DetalheDemandaManutencao,{demanda:detalhe,podeVerFicha,onClose:()=>setDetalhe(null)}),
     h('div',{className:'page-head'},h('div',null,
       h('div',{className:'page-title'},'Dashboard — Manutenção'),
       h('div',{className:'page-sub'},'Demandas de equipamentos que entraram na Manutenção e tempo de atendimento.'))),
@@ -7136,7 +7220,8 @@ function PaginaDashboardManutencao(){
           onKeyDown:e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();abrir('Solicitações — '+t.nome,t.lista);}}},
           h('div',{style:{fontWeight:800,fontSize:15,marginBottom:10}},t.nome),
           h('div',{style:{display:'grid',gridTemplateColumns:'1fr 1fr',gap:10}},numero(num(t.clientes),'cliente(s)'),numero(num(t.equipamentos),'equipamento(s)')),
-          h('div',{style:{fontSize:12,color:'var(--text-muted)',marginTop:10}},num(t.demandas)+' demanda(s) · '+num(t.concluidas)+' concluída(s)')))),
+          h('div',{style:{fontSize:12,color:'var(--text-muted)',marginTop:10}},'+ '+num(t.acessorios)+' esteira(s)/assadeira(s)'),
+          h('div',{style:{fontSize:12,color:'var(--text-muted)',marginTop:2}},num(t.demandas)+' demanda(s) · '+num(t.concluidas)+' concluída(s)')))),
       h('div',{className:'card',style:{marginTop:4}},
         h('div',{className:'section-title'},'Indicador de atendimento'),
         h('div',{className:'page-sub',style:{marginBottom:12}},'Tempo médio, em dias corridos, da entrada da solicitação aprovada até a conclusão da entrega. Só entram na média as demandas já concluídas.'),
@@ -7151,7 +7236,7 @@ function PaginaDashboardManutencao(){
             onKeyDown:e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();abrir('Demandas em aberto',lista.filter(d=>d.dias==null));}}},
             h('div',{style:{fontSize:34,fontWeight:800,lineHeight:1.1}},num(geral.abertas)),
             h('div',{style:{fontSize:12,color:'var(--text-muted)'}},'em aberto')),
-          h('div',{className:'page-sub'},num(geral.concluidas)+' concluída(s) de '+num(geral.demandas)+' demanda(s) · '+num(geral.clientes)+' cliente(s) · '+num(geral.equipamentos)+' equipamento(s)')),
+          h('div',{className:'page-sub'},num(geral.concluidas)+' concluída(s) de '+num(geral.demandas)+' demanda(s) · '+num(geral.clientes)+' cliente(s) · '+num(geral.equipamentos)+' equipamento(s) + '+num(geral.acessorios)+' esteira(s)/assadeira(s)')),
         h('div',{style:{overflowX:'auto'}},h('table',{className:'data-table'},
           h('thead',null,h('tr',null,['Tipo','Demandas','Concluídas','Em aberto','Tempo médio','Mais rápida','Mais demorada'].map(c=>h('th',{key:c},c)))),
           h('tbody',null,
@@ -14373,7 +14458,7 @@ function App() {
   else if (paginaAtual === 'logistica_fichas') conteudo=h(PaginaLogisticaFichas,{profile});
   else if (paginaAtual === 'pedidos') conteudo = h(PaginaPedidos, { profile });
   else if (paginaAtual === 'entregas_equipamentos') conteudo=h(PaginaEntregasEquipamentos,{profile});
-  else if (paginaAtual === 'dashboard_manutencao') conteudo=h(PaginaDashboardManutencao);
+  else if (paginaAtual === 'dashboard_manutencao') conteudo=h(PaginaDashboardManutencao,{podeVerFicha:['admin','diretoria'].includes(profile.papel)});
   else if (paginaAtual === 'cadastro_caminhoes') conteudo=h(PaginaCadastroCaminhoes);
   else if (paginaAtual === 'motorista_rotas') conteudo=h(PaginaRotasMotorista);
   else if (paginaAtual === 'logistica_equipamentos') conteudo=h(PaginaExecucaoEquipamentos,{setor:'logistica'});
