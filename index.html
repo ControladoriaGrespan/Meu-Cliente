@@ -672,6 +672,7 @@ function menuForModulo(modulo, papel, papelReal=papel) {
     {id:'pedidos',label:'Pedidos',icon:'▤'},{id:'rotas',label:'Rotas',icon:'⚙'},
     {id:'clientes',label:'Clientes',icon:'☺'},{id:'solicitacoes',label:'Solicitações',icon:'⚒'},
     {id:'pendencias',label:'Pendências',icon:'⚑'},{id:'fichas',label:'Fichas',icon:'≡'},
+    ...(['adm_vendas','gestao_adm_vendas','admin'].includes(papel)?[{id:'logistica_equipamentos',label:'Entregas por Rota de Pão',icon:'⌖'}]:[]),
     {id:'relatorios_adm_vendas',label:'Relatórios',icon:'▤',filhos:[{id:'relatorio_bonificacoes',label:'Bonificações'},{id:'relatorio_equipamentos',label:'Equipamentos'}]},
     ...(papel==='gestao_adm_vendas'?[{id:'usuarios_gestao',label:'Usuários',icon:'⚙'}]:[])];
   if(modulo==='financeiro') return [{id:'pendencias',label:'Pendências',icon:'⚑'},{id:'analise_viabilidade',label:'Análise de Viabilidade',icon:'▥'},{id:'fichas',label:'Fichas',icon:'≡'}];
@@ -825,6 +826,9 @@ function fmtNum(n) {
 }
 function fmtData(d) {
   if (!d) return '—';
+  // Data sem hora (AAAA-MM-DD) não passa por fuso: evitava mostrar o dia anterior.
+  const soData = typeof d === 'string' && d.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (soData) return soData[3] + '/' + soData[2] + '/' + soData[1].slice(2);
   return new Date(d).toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit', year: '2-digit' });
 }
 function iniciais(nome) { return (nome || '?').trim()[0].toUpperCase(); }
@@ -2161,6 +2165,48 @@ function nomeComFantasia(ref) {
   const r = ref || {}, razao = String(r.razao_social || '').trim(), fantasia = String(r.nome_fantasia || '').trim();
   if (!razao) return fantasia || 'Cliente';
   return fantasia && fantasia.toLowerCase() !== razao.toLowerCase() ? razao + ' · Fantasia: ' + fantasia : razao;
+}
+// Demanda de ficha nova não traz cliente_id e a Manutenção não lê a ficha:
+// busca o cliente criado a partir da ficha para exibir nome, código e fantasia.
+async function clientesDasFichas(fichaIds) {
+  const mapa = new Map();
+  if (!fichaIds || !fichaIds.length) return mapa;
+  try {
+    const { data, error } = await sb.from('clientes').select('*').in('ficha_id', fichaIds);
+    if (error) console.error('Clientes das fichas:', error);
+    (data || []).forEach(c => { if (c && c.ficha_id && !mapa.has(c.ficha_id)) mapa.set(c.ficha_id, c); });
+  } catch (e) { console.error('Clientes das fichas:', e); }
+  return mapa;
+}
+// Situação da entrega de cada solicitação de equipamento (programada / entregue).
+// É só informação: se a consulta falhar, a lista de solicitações continua normal.
+async function anexarSituacaoEntrega(lista) {
+  const ids = (lista || []).filter(s => s && s.id && (s.categoria || 'equipamento') === 'equipamento').map(s => s.id);
+  if (!ids.length) return lista;
+  const mapa = new Map();
+  try {
+    for (let i = 0; i < ids.length; i += 300) {
+      const { data, error } = await sb.rpc('mc_situacao_entrega_solicitacoes', { p_solicitacoes: ids.slice(i, i + 300) });
+      if (error) { console.error('Situação da entrega:', error); return lista; }
+      (data || []).forEach(r => mapa.set(r.solicitacao_id, r));
+    }
+  } catch (e) { console.error('Situação da entrega:', e); return lista; }
+  return lista.map(s => mapa.has(s.id) ? { ...s, _entrega: mapa.get(s.id) } : s);
+}
+function dataCompletaBR(v) {
+  const m = String(v || '').match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (!m) return '';
+  if (String(v).length > 10) { const d = new Date(v); if (!isNaN(d)) return d.toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit', year: 'numeric' }); }
+  return m[3] + '/' + m[2] + '/' + m[1];
+}
+function seloSituacaoEntrega(s) {
+  const e = s && s._entrega;
+  if (!e) return null;
+  const retirada = e.tipo === 'retirada', via = e.rota_pao ? ' · rota de pão' : '';
+  if (e.entregue_em) return h('span', { className: 'badge badge-green' }, (retirada ? 'Retirado em ' : 'Entregue em ') + dataCompletaBR(e.entregue_em));
+  const parcial = e.concluidas > 0 ? ' · ' + e.concluidas + ' de ' + e.partes + ' partes concluídas' : '';
+  if (e.programada_para) return h('span', { className: 'badge badge-blue' }, (retirada ? 'Retirada programada para ' : 'Programado para ') + dataCompletaBR(e.programada_para) + via + parcial);
+  return parcial ? h('span', { className: 'badge badge-yellow' }, parcial.slice(3)) : null;
 }
 function normalizarTextoBusca(v) {
   return String(v ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
@@ -3565,7 +3611,8 @@ function PaginaPendencias({ profile, visao, ehPreview, onChanged }) {
 
       const fm=new Map((ff.data||[]).filter(x=>x&&x.id).map(x=>[x.id,x]));
       const cm=new Map((cc.data||[]).filter(x=>x&&x.id).map(x=>[x.id,x]));
-      setDemandasProg(base.map(x=>({...x,_ref:cm.get(x.cliente_id)||fm.get(x.ficha_id)||null})));
+      const cf=await clientesDasFichas(fids.filter(id=>!fm.has(id)));
+      setDemandasProg(base.map(x=>({...x,_ref:cm.get(x.cliente_id)||fm.get(x.ficha_id)||cf.get(x.ficha_id)||null})));
       setUsuariosProg((uu.data||[]).filter(Boolean));
     }catch(e){
       console.error('Falha ao carregar programações de rota:',e);
@@ -3937,6 +3984,7 @@ function PaginaPendencias({ profile, visao, ehPreview, onChanged }) {
         const clientesOk=((cc&&cc.data)||[]).filter(x=>x&&x.id);
         const fm=new Map(fichasOk.map(x=>[x.id,x]));
         const cm=new Map(clientesOk.map(x=>[x.id,x]));
+        const cf=await clientesDasFichas(fids.filter(id=>!fm.has(id)));
 
         // Nomes de vendedor e supervisor: só para exibir e buscar. Falha aqui não bloqueia a fila.
         try{
@@ -3947,7 +3995,7 @@ function PaginaPendencias({ profile, visao, ehPreview, onChanged }) {
 
         setDemandasManut(base.map(x=>({
           ...x,
-          _ref:cm.get(x.cliente_id)||fm.get(x.ficha_id)||null
+          _ref:cm.get(x.cliente_id)||fm.get(x.ficha_id)||cf.get(x.ficha_id)||null
         })));
         return;
       }
@@ -5082,7 +5130,7 @@ function PaginaSolicitacoes({ profile, visao, modulo, ehPreview, onChanged }) {
           '. Verifique a migração 20261111_solicitacoes_leitura_adm_vendas.sql no Supabase.');
         setSolicitacoes([]);
       }else{
-        const lista=await carregarItensBonificacoes(await carregarItensSolicitacoes(Array.isArray(resultado.data)?resultado.data:[]));
+        const lista=await anexarSituacaoEntrega(await carregarItensBonificacoes(await carregarItensSolicitacoes(Array.isArray(resultado.data)?resultado.data:[])));
         setSolicitacoes(lista);
         await Promise.all([carregarSituacaoEquipamentos(lista),carregarRotasSolicitacoes(lista),carregarIndicadoresSolicitacoes(lista)]);
       }
@@ -5104,7 +5152,7 @@ function PaginaSolicitacoes({ profile, visao, modulo, ehPreview, onChanged }) {
       setErroConsultaSolicitacoes('Falha ao carregar solicitações: '+rs.error.message);
     }
     setFichas(rf.data||[]);
-    const lista=await carregarItensBonificacoes(await carregarItensSolicitacoes(rs.data||[]));
+    const lista=await anexarSituacaoEntrega(await carregarItensBonificacoes(await carregarItensSolicitacoes(rs.data||[])));
     setSolicitacoes(lista);
     await Promise.all([carregarSituacaoEquipamentos(lista),carregarRotasSolicitacoes(lista),carregarIndicadoresSolicitacoes(lista)]);
   }
@@ -6524,7 +6572,8 @@ function CardSolicitacao({ s,rotas=[],erroRotas='',indicadores,onAbrirBonificaco
         s.patrimonio && h('div', { style: { fontSize: 12, color: 'var(--text-muted)' } }, 'Patrimônio: ' + s.patrimonio)),
       h('div', { style: { display: 'flex', gap: 6, alignItems: 'flex-start', flexWrap: 'wrap' } },
         h('span', { className: 'badge badge-blue' }, tituloTipo),
-        s.status_fluxo && h('span', { className: `badge ${s.status_fluxo === 'concluida' ? 'badge-green' : 'badge-yellow'}` }, s.status_fluxo))),
+        s.status_fluxo && h('span', { className: `badge ${s.status_fluxo === 'concluida' ? 'badge-green' : 'badge-yellow'}` }, s.status_fluxo),
+        seloSituacaoEntrega(s))),
     h('div', { style: { display:'flex', justifyContent:'flex-end', marginBottom:8 } },
       h('button', { className:'btn btn-secondary btn-sm', onClick: e => { e.stopPropagation(); baixarSolicitacaoPDF(s); } }, '↓ Baixar PDF')),
     h('div', { style:{marginBottom:8} },
@@ -8836,7 +8885,8 @@ function PaginaExecucaoEquipamentos({setor}){
   const exibidas=(rotas||[]).filter(r=>!!r.concluida_em===historico);
   return h('div',null,
     h('div',{className:'page-head'},
-      h('h2',null,setor==='logistica'?'Entregas de equipamentos':'Minhas rotas'),
+      h('div',null,h('h2',null,setor==='logistica'?'Entregas de equipamentos por rota de pão':'Minhas rotas'),
+        setor==='logistica'&&h('div',{className:'page-sub'},'Equipamentos que a Manutenção programou para seguir no caminhão da rota de pão. Ao concluir, a solicitação passa a mostrar "Entregue em".')),
       h('button',{className:'btn btn-secondary',onClick:carregar},'Atualizar')),
     h('div',{style:{display:'flex',gap:8,marginBottom:12}},
       h('button',{className:'btn '+(!historico?'btn-primary':'btn-secondary'),onClick:()=>setHistorico(false)},'Em aberto'),
@@ -8883,6 +8933,17 @@ function PopupParadaMotorista({parada,salvando,onClose,onRegistrar}){
   const carregar=parada.status==='aguardando_carregamento';
   const emRota=parada.status==='em_rota';
   const manifesto=parada.itens||[];
+  // Uma linha por equipamento (20 assadeiras = 1 linha). O que é retirado no cliente
+  // não entra na conferência de carga: só é carregado na parada.
+  const grupos=[];
+  manifesto.forEach(i=>{
+    const chave=[i.movimento==='coletar'?'c':'e',i.descricao||'',i.patrimonio||''].join('|');
+    let g=grupos.find(x=>x.chave===chave);
+    if(!g){g={chave,coletar:i.movimento==='coletar',descricao:i.descricao,patrimonio:i.patrimonio,qtd:0};grupos.push(g);}
+    g.qtd++;
+  });
+  const aCarregar=grupos.filter(g=>!g.coletar),aRetirar=grupos.filter(g=>g.coletar);
+  const textoGrupo=g=>(g.qtd>1?g.qtd+' × ':'')+g.descricao+(g.patrimonio?' · '+g.patrimonio:'');
   function ponto(e){
     const c=canvas.current,r=c.getBoundingClientRect();
     return [(e.clientX-r.left)*c.width/r.width,(e.clientY-r.top)*c.height/r.height];
@@ -8919,8 +8980,8 @@ function PopupParadaMotorista({parada,salvando,onClose,onRegistrar}){
       h('button',{key:'fechar',className:'btn btn-secondary',disabled:salvando,onClick:onClose},'Fechar'),
       emRota&&!intercorrencia&&h('button',{key:'ocorrencia',className:'btn btn-danger',disabled:salvando,onClick:alternarIntercorrencia},'Intercorrência'),
       carregar&&h('button',{key:'carregar',className:'btn btn-primary',
-        disabled:salvando||!manifesto.length||manifesto.some(i=>!itens[i.id]),
-        onClick:()=>onRegistrar('carregar',{p_itens:manifesto.map(i=>i.id)})},'Confirmar carregamento'),
+        disabled:salvando||!manifesto.length||aCarregar.some(g=>!itens[g.chave]),
+        onClick:()=>onRegistrar('carregar',{p_itens:manifesto.map(i=>i.id)})},aCarregar.length?'Confirmar carregamento':'Confirmar (nada a carregar)'),
       emRota&&!intercorrencia&&h('button',{key:'entregar',className:'btn btn-primary',
         disabled:salvando||!recebedor.trim()||!assinou,
         onClick:()=>onRegistrar('entregar',{p_recebedor:recebedor.trim(),p_assinatura:canvas.current.toDataURL('image/png')})},
@@ -8935,15 +8996,14 @@ function PopupParadaMotorista({parada,salvando,onClose,onRegistrar}){
     parada.recebedor&&linhaInfo('Assinado por',parada.recebedor),
     parada.motivo&&linhaInfo('Motivo da intercorrência',parada.motivo),
     h('fieldset',{style:{border:0,padding:0,margin:'16px 0'}},
-      h('legend',{className:'section-title'},carregar?'Confira item a item':'Equipamentos'),
-      manifesto.map(i=>{
-        const texto=(i.movimento==='coletar'?'Retirar no cliente · ':'Carregar · ')+i.descricao+
-          (i.quantidade>1?' ('+i.n+'/'+i.quantidade+')':'')+(i.patrimonio?' · '+i.patrimonio:'');
-        return carregar?h('label',{key:i.id,style:{display:'flex',alignItems:'center',gap:10,minHeight:44}},
-          h('input',{type:'checkbox',checked:!!itens[i.id],disabled:salvando,
-            onChange:e=>setItens(atual=>({...atual,[i.id]:e.target.checked}))}),texto):
-          h('div',{key:i.id,style:{padding:'5px 0'}},texto);
-      })),
+      h('legend',{className:'section-title'},carregar?'Confira a carga':'Equipamentos'),
+      carregar&&!aCarregar.length&&h('div',{className:'page-sub',style:{padding:'5px 0'}},'Nada a carregar nesta parada.'),
+      aCarregar.map(g=>carregar?h('label',{key:g.chave,style:{display:'flex',alignItems:'center',gap:10,minHeight:44}},
+          h('input',{type:'checkbox',checked:!!itens[g.chave],disabled:salvando,
+            onChange:e=>setItens(atual=>({...atual,[g.chave]:e.target.checked}))}),'Carregar · '+textoGrupo(g)):
+          h('div',{key:g.chave,style:{padding:'5px 0'}},(parada.tipo==='troca'?'Entregar · ':'')+textoGrupo(g))),
+      aRetirar.length>0&&carregar&&h('div',{className:'section-title',style:{marginTop:12}},'Retirar no cliente (não carregar agora)'),
+      aRetirar.map(g=>h('div',{key:g.chave,style:{padding:'5px 0',color:carregar?'var(--text-muted)':undefined}},(carregar?'':'Retirar no cliente · ')+textoGrupo(g)))),
     emRota&&(intercorrencia?h('div',null,
       h(Campo,{label:'Tipo de intercorrência',obrigatorio:true},h('select',{className:'form-select',value:tipo,onChange:e=>setTipo(e.target.value)},
         h('option',{value:''},'Selecione'),h('option',{value:'nao_consegui_entregar'},'Não Consegui Entregar'))),
@@ -9061,7 +9121,8 @@ function PaginaEntregasEquipamentos({profile}) {
         cids.length?sb.from('clientes').select('*').in('id',cids):Promise.resolve({data:[],error:null})
       ]);
       const fm=new Map((ff.data||[]).filter(x=>x&&x.id).map(x=>[x.id,x])),cm=new Map((cc.data||[]).filter(x=>x&&x.id).map(x=>[x.id,x]));
-      setEntregas(base.map(x=>({...x,fichas_clientes:fm.get(x.ficha_id)||null,clientes:cm.get(x.cliente_id)||null})));
+      const cf=await clientesDasFichas(fids.filter(id=>!fm.has(id)));
+      setEntregas(base.map(x=>({...x,fichas_clientes:fm.get(x.ficha_id)||null,clientes:cm.get(x.cliente_id)||cf.get(x.ficha_id)||null})));
       setRotas((rr.data||[]).filter(Boolean));setItensRota((ri.data||[]).filter(i=>i&&i.id&&i.rota_id&&i.entrega_id));
     }catch(e){console.error(e);setEntregas([]);setRotas([]);setItensRota([]);setErro(e&&e.message?e.message:'Erro ao carregar entregas.');}
   }
