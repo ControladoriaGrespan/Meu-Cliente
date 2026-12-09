@@ -2162,6 +2162,23 @@ function nomeComFantasia(ref) {
   if (!razao) return fantasia || 'Cliente';
   return fantasia && fantasia.toLowerCase() !== razao.toLowerCase() ? razao + ' · Fantasia: ' + fantasia : razao;
 }
+function normalizarTextoBusca(v) {
+  return String(v ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
+}
+// Todos os termos digitados precisam aparecer em algum dos campos.
+function casaBuscaCampos(texto, campos) {
+  const termos = normalizarTextoBusca(texto).split(/\s+/).filter(Boolean);
+  if (!termos.length) return true;
+  const alvo = campos.map(normalizarTextoBusca);
+  const digitos = campos.map(c => String(c ?? '').replace(/\D/g, '')).filter(Boolean);
+  return termos.every(t => alvo.some(c => c.includes(t)) ||
+    (/\d/.test(t) && t.replace(/\D/g, '').length >= 3 && digitos.some(c => c.includes(t.replace(/\D/g, '')))));
+}
+// Nome fantasia quando existe e é diferente da razão social.
+function fantasiaDiferente(ref) {
+  const r = ref || {}, razao = String(r.razao_social || '').trim(), fantasia = String(r.nome_fantasia || '').trim();
+  return fantasia && fantasia.toLowerCase() !== razao.toLowerCase() ? fantasia : '';
+}
 function identificacaoCliente(c) {
   if (!c) return 'SEM CÓDIGO — Cliente não identificado';
   const codigo = c.codigo_totvs || 'SEM CÓDIGO';
@@ -3249,13 +3266,9 @@ function PaginaFichas({ profile, ehPreview, onChanged }) {
 
   const filtradas = useMemo(() => {
     if (!fichas) return [];
-    const t = busca.trim().toLowerCase();
-    if (!t) return fichas;
-    return fichas.filter(f =>
-      (f.razao_social || '').toLowerCase().includes(t) ||
-      (f.cnpj_cpf || '').includes(t) ||
-      (f.cidade || '').toLowerCase().includes(t) ||
-      ((f.usuarios && f.usuarios.nome) || '').toLowerCase().includes(t));
+    if (!busca.trim()) return fichas;
+    return fichas.filter(f => casaBuscaCampos(busca, [f.razao_social, f.nome_fantasia, f.cnpj_cpf, f.codigo,
+      f.cidade, f.usuarios && f.usuarios.nome]));
   }, [fichas, busca]);
 
   const totalFat = filtradas.reduce((s, f) => s + Number(f.faturamento_previsto || 0), 0);
@@ -3300,7 +3313,7 @@ function PaginaFichas({ profile, ehPreview, onChanged }) {
       h('div', null,
         h('div', { className: 'page-title' }, 'Fichas de Clientes'),
         h('div', { className: 'page-sub' }, filtradas.length + ' ficha(s) · Faturamento previsto ' + fmtMoeda(totalFat) + '/mês')),
-      h('input', { className: 'form-input', style: { maxWidth: 260 }, placeholder: 'Buscar cliente, CNPJ, vendedor...', value: busca, onChange: e => setBusca(e.target.value) })),
+      h('input', { className: 'form-input', style: { maxWidth: 260 }, placeholder: 'Buscar cliente, nome fantasia, CNPJ, vendedor...', value: busca, onChange: e => setBusca(e.target.value) })),
 
     filtradas.length === 0
       ? h('div', { className: 'card' }, h(Empty, { icon: '\u2261', texto: 'Nenhuma ficha visível para você.' }))
@@ -3314,7 +3327,8 @@ function PaginaFichas({ profile, ehPreview, onChanged }) {
                 filtradas.map(f => h('tr', { key: f.id, style: { cursor: 'pointer' }, onClick: () => setDetalhe(f) },
                   h('td', { className: 'strong' }, f.razao_social,
                     f.cancelada_em && h('span', { className: 'badge', title: f.cancelamento_motivo || '',
-                      style: { marginLeft: 8, background: 'var(--danger-bg)', color: 'var(--danger)' } }, 'Cancelada')),
+                      style: { marginLeft: 8, background: 'var(--danger-bg)', color: 'var(--danger)' } }, 'Cancelada'),
+                    fantasiaDiferente(f) && h('div', { style: { fontSize: 11, fontWeight: 400, color: 'var(--text-muted)' } }, 'Fantasia: ' + fantasiaDiferente(f))),
                   h('td', { className: 'mono' }, f.cnpj_cpf || '—'),
                   h('td', null, (f.usuarios && f.usuarios.nome) || '—'),
                   h('td', null, (f.cidade || '—') + (f.estado ? '/' + f.estado : '')),
@@ -3419,6 +3433,8 @@ function PaginaPendencias({ profile, visao, ehPreview, onChanged }) {
   const [demandasManut,setDemandasManut]=useState(null);
   const [erroFilaManut,setErroFilaManut]=useState('');
   const [subManut,setSubManut]=useState('envio');
+  const [buscaManut,setBuscaManut]=useState('');
+  const [usuariosManut,setUsuariosManut]=useState(()=>new Map());
   const [subStatusManut,setSubStatusManut]=useState('pendente');
   const [demandaAberta,setDemandaAberta]=useState(null);
   // Desmembramento: { d, modo:'desmembrar'|'situacao', dados (mc_situacao_entrega), qtd:{chave:n}, salvando }
@@ -3589,6 +3605,25 @@ function PaginaPendencias({ profile, visao, ehPreview, onChanged }) {
     const txt=d.equipamento_resumo||d.equipamento_entrega||d.equipamento_coleta||d.equipamento||'Equipamento não informado';
     return String(txt).split(/\s*[·;|]\s*/).filter(Boolean);
   }
+  // Vendedor e supervisor do cliente/ficha da demanda (para exibir e buscar na fila da Manutenção).
+  function equipeDoVendedor(vendedorId){
+    const v=vendedorId?usuariosManut.get(vendedorId):null;
+    const sup=v&&v.supervisor_id?usuariosManut.get(v.supervisor_id):null;
+    return {vendedor:(v&&v.nome)||'',supervisor:(sup&&sup.nome)||''};
+  }
+  function casaBuscaDemandaManut(d){
+    if(etapa!=='manutencao'||!buscaManut.trim())return true;
+    const r=(d&&d._ref)||{},eq=equipeDoVendedor(r.vendedor_id);
+    return casaBuscaCampos(buscaManut,[r.codigo_totvs,r.codigo,r.razao_social,r.nome_fantasia,r.cnpj_cpf,
+      d.endereco_cidade,r.cidade,d.equipamento_resumo,d.equipamento_entrega,d.equipamento_coleta,
+      d.patrimonio_entrega,d.patrimonio_coleta,eq.vendedor,eq.supervisor]);
+  }
+  function casaBuscaAprovacaoManut(ap){
+    if(!buscaManut.trim())return true;
+    const sol=ap.solicitacoes||{},cli=sol.clientes||{},eq=equipeDoVendedor(sol.solicitante_id);
+    return casaBuscaCampos(buscaManut,[codigoAuditoria(sol,prefixoSolicitacao(sol)),cli.codigo_totvs,cli.razao_social,
+      cli.nome_fantasia,cli.cnpj_cpf,sol.equipamento,sol.patrimonio,sol.usuarios&&sol.usuarios.nome,eq.vendedor,eq.supervisor]);
+  }
   function nomeDemandaProg(d){
     const r=(d&&d._ref)||{};
     return (r.codigo_totvs?r.codigo_totvs+' — ':'')+nomeComFantasia(r);
@@ -3720,7 +3755,7 @@ function PaginaPendencias({ profile, visao, ehPreview, onChanged }) {
     const blocos=(rotasProg||[]).filter(r=>r&&r.id).map(r=>{
       const its=(itensProg||[]).filter(i=>i&&String(i.rota_id)===String(r.id)).sort((a,b)=>(a.ordem||0)-(b.ordem||0));
       let ds=its.map(i=>demandaProgPorId(i.entrega_id)).filter(Boolean);
-      if(etapa==='manutencao'&&subManut!=='manutencao')ds=ds.filter(d=>tipoOperacional(d)===subManut&&d.status==='roteirizada');
+      if(etapa==='manutencao'&&subManut!=='manutencao')ds=ds.filter(d=>tipoOperacional(d)===subManut&&d.status==='roteirizada'&&casaBuscaDemandaManut(d));
       if(modoSupervisor){
         const permitidas=new Set((aprovProg||[]).filter(a=>a&&String(a.rota_id)===String(r.id)&&String(a.supervisor_id)===String(authUidProg||profile.id)).map(a=>String(a.entrega_id)));
         ds=ds.filter(d=>permitidas.has(String(d.id)));
@@ -3900,6 +3935,13 @@ function PaginaPendencias({ profile, visao, ehPreview, onChanged }) {
         const clientesOk=((cc&&cc.data)||[]).filter(x=>x&&x.id);
         const fm=new Map(fichasOk.map(x=>[x.id,x]));
         const cm=new Map(clientesOk.map(x=>[x.id,x]));
+
+        // Nomes de vendedor e supervisor: só para exibir e buscar. Falha aqui não bloqueia a fila.
+        try{
+          const uu=await sb.from('usuarios').select('id,nome,supervisor_id').limit(10000);
+          if(uu.error)console.error('Pendências - usuários:',uu.error);
+          else setUsuariosManut(new Map((uu.data||[]).map(u=>[u.id,u])));
+        }catch(e){console.error('Pendências - usuários:',e);}
 
         setDemandasManut(base.map(x=>({
           ...x,
@@ -4433,10 +4475,12 @@ function PaginaPendencias({ profile, visao, ehPreview, onChanged }) {
   if (pendentes === null || pendSolic === null || (etapa==='manutencao'&&demandasManut===null) || (etapa==='supervisor'&&filaProgSupervisor===null)) return h('div', { className: 'empty-state' }, 'Carregando...');
   const totalProgSupervisor = etapa==='supervisor' ? (filaProgSupervisor||[]).length : 0;
   const totalPend = pendentes.length + pendSolic.length + totalProgSupervisor;
-  const aprovacoesManut = etapa==='manutencao'
+  const aprovacoesManutTodas = etapa==='manutencao'
     ? pendSolic.filter(ap=>ap.solicitacoes?.tipo===subManut&&
         !['aprovada','reprovada','concluida','vinculada'].includes(ap.solicitacoes.status_fluxo))
     : [];
+  const aprovacoesManut = aprovacoesManutTodas.filter(casaBuscaAprovacaoManut);
+  const demandasManutVisiveis = (demandasManut||[]).filter(d=>tipoOperacional(d)===subManut&&d.status===subStatusManut&&casaBuscaDemandaManut(d));
   const detalhesManutIndisponiveis = etapa==='manutencao'&&pendSolic.some(ap=>!ap.solicitacoes);
 
   return h('div', null,
@@ -4506,6 +4550,13 @@ function PaginaPendencias({ profile, visao, ehPreview, onChanged }) {
         [['envio','Envio'],['troca','Troca'],['retirada','Retirada'],['manutencao','Manutenção']].map(([k,l])=>
           h('button',{key:k,className:'btn '+(subManut===k?'btn-primary':'btn-secondary'),onClick:()=>{setSubManut(k);setSubStatusManut('pendente');}},l))),
 
+      h('div',{style:{display:'flex',gap:8,alignItems:'center',flexWrap:'wrap',marginBottom:12}},
+        h('input',{className:'form-input',type:'search',style:{maxWidth:460,flex:'1 1 280px'},'aria-label':'Buscar nas pendências da Manutenção',
+          placeholder:'Buscar por código, nome, nome fantasia, vendedor, supervisor...',
+          value:buscaManut,onChange:e=>setBuscaManut(e.target.value)}),
+        buscaManut.trim()&&h('button',{className:'btn btn-secondary btn-sm',onClick:()=>setBuscaManut('')},'Limpar busca'),
+        buscaManut.trim()&&h('span',{className:'page-sub'},subManut!=='manutencao'&&subStatusManut==='roteirizada'?'Filtrando as rotas pela busca.':(aprovacoesManut.length*(subStatusManut==='pendente'?1:0)+demandasManutVisiveis.length)+' resultado(s) nesta aba')),
+
       h('div',{className:'status-tabs-operacional',style:{display:'flex',gap:4,flexWrap:'wrap',borderBottom:'1px solid var(--border)',paddingBottom:8,marginBottom:14}},
         (subManut==='manutencao'
           ? [['pendente','Pendente'],['programada','Agendada'],['concluida','Concluída']]
@@ -4519,7 +4570,7 @@ function PaginaPendencias({ profile, visao, ehPreview, onChanged }) {
         h('div',null,erroFilaManut||'Há aprovações pendentes cujos detalhes não puderam ser carregados.'),
         h('button',{className:'btn btn-secondary btn-sm',style:{marginTop:8},onClick:carregar},'Atualizar pendências')),
 
-      subManut==='retirada' && !aprovacoesManut.length && !(demandasManut||[]).some(d=>tipoOperacional(d)==='retirada')
+      subManut==='retirada' && !aprovacoesManutTodas.length && !(demandasManut||[]).some(d=>tipoOperacional(d)==='retirada')
         ? h('div',{className:'card'},h(Empty,{icon:'↩',texto:'Nenhuma retirada. O workflow de solicitação será configurado depois.'}))
         : h('div',null,
             subStatusManut==='pendente'&&aprovacoesManut.length>0&&h('div',null,
@@ -4541,10 +4592,10 @@ function PaginaPendencias({ profile, visao, ehPreview, onChanged }) {
               })),
             subManut!=='manutencao'&&subStatusManut==='roteirizada'
               ? renderRotasCascata(false)
-              : (demandasManut||[]).filter(d=>tipoOperacional(d)===subManut&&d.status===subStatusManut).length===0
-              ? (subStatusManut==='pendente'&&aprovacoesManut.length?null:h('div',{className:'card'},h(Empty,{icon:'✓',texto:'Nenhuma demanda neste status.'})))
-              : (demandasManut||[]).filter(d=>tipoOperacional(d)===subManut&&d.status===subStatusManut).map(d=>{
-                  const r=d._ref||{},nome=(r.codigo_totvs?r.codigo_totvs+' — ':'')+nomeComFantasia(r);
+              : demandasManutVisiveis.length===0
+              ? (subStatusManut==='pendente'&&aprovacoesManut.length?null:h('div',{className:'card'},h(Empty,{icon:'✓',texto:buscaManut.trim()?'Nada encontrado para a busca neste status.':'Nenhuma demanda neste status.'})))
+              : demandasManutVisiveis.map(d=>{
+                  const r=d._ref||{},nome=(r.codigo_totvs?r.codigo_totvs+' — ':'')+nomeComFantasia(r),equipe=equipeDoVendedor(r.vendedor_id);
                   return h('div',{
                     className:'card',key:'op_'+d.id,
                     style:{cursor:d.status==='pendente'&&subManut!=='manutencao'?'pointer':'default'},
@@ -4560,6 +4611,8 @@ function PaginaPendencias({ profile, visao, ehPreview, onChanged }) {
                       ' '+grupoDaDemanda(d).filter(x=>x.status==='concluida').length+' de '+grupoDaDemanda(d).length+' entrega(s) concluída(s)'),
                     h('div',{style:{marginTop:10}},h(TabelaEquipamentosResumo,{texto:d.equipamento_resumo||d.equipamento_entrega||'',condicao:d.equipamento_condicao})),
                     h('div',{className:'info-grid'},
+                      linhaInfo('Vendedor',equipe.vendedor),
+                      linhaInfo('Supervisor',equipe.supervisor),
                       subManut==='troca'&&linhaInfo('Retirar',(d.equipamento_coleta||'—')+(d.patrimonio_coleta?' · Patrimônio '+d.patrimonio_coleta:'')),
                       subManut==='troca'&&linhaInfo('Entregar',(d.equipamento_entrega||'—')+(d.patrimonio_entrega?' · Patrimônio '+d.patrimonio_entrega:'')),
                       linhaInfo('Endereço',[d.endereco_rua,d.endereco_numero,d.endereco_bairro,d.endereco_cidade,d.endereco_estado,d.endereco_cep].filter(Boolean).join(', ')||'—'),
@@ -4608,7 +4661,8 @@ function PaginaPendencias({ profile, visao, ehPreview, onChanged }) {
         : (decidindo.status === 'aprovado' ? 'Aprovar' : 'Reprovar')
         + (decidindo.solAp ? ' solicitação' : ' ficha'),
       sub: decidindo.solAp
-        ? identificacaoCliente(decidindo.solAp.solicitacoes.clientes || {}) + ' · ' +
+        ? identificacaoCliente(decidindo.solAp.solicitacoes.clientes || {}) +
+          (fantasiaDiferente(decidindo.solAp.solicitacoes.clientes) ? ' (' + fantasiaDiferente(decidindo.solAp.solicitacoes.clientes) + ')' : '') + ' · ' +
           (decidindo.solAp.solicitacoes.categoria === 'bonificacao' ? 'Bonificação' :
            decidindo.solAp.solicitacoes.categoria === 'amostra' ? 'Envio de Amostra' :
            (decidindo.solAp.solicitacoes.equipamento || 'Serviço'))
@@ -6408,6 +6462,7 @@ function CardSolicitacao({ s,rotas=[],erroRotas='',indicadores,onAbrirBonificaco
     h('div', { style: { display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', gap: 10, marginBottom: 10 } },
       h('div', null,
         h('div', { style: { fontSize: 15, fontWeight: 600 } }, identificacaoCliente(cli)),
+        cli.nome_fantasia && h('div', { style: { fontSize: 12, color: 'var(--text-muted)' } }, 'Nome fantasia: ' + cli.nome_fantasia),
         h('div', { style: { fontSize: 12, color: 'var(--text-muted)' } }, resumo + ' · aberta em ' + fmtData(s.created_at)),
         s.patrimonio && h('div', { style: { fontSize: 12, color: 'var(--text-muted)' } }, 'Patrimônio: ' + s.patrimonio)),
       h('div', { style: { display: 'flex', gap: 6, alignItems: 'flex-start', flexWrap: 'wrap' } },
