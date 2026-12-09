@@ -5489,6 +5489,8 @@ function PaginaClientes({ profile, modulo }) {
   const [clientes, setClientes] = useState(null);
   const [busca, setBusca] = useState('');
   const [somenteSemCodigo, setSomenteSemCodigo] = useState(false);
+  // Desmarcado: só clientes ativos. Marcado: ativos e inativos.
+  const [incluirInativos, setIncluirInativos] = useState(false);
   const [paginaClientes, setPaginaClientes] = useState(0);
   const [totalClientes, setTotalClientes] = useState(0);
   const [tabelasPrecoClientes, setTabelasPrecoClientes] = useState({});
@@ -5506,7 +5508,7 @@ function PaginaClientes({ profile, modulo }) {
   const podeEditar = ['admin','financeiro','adm_vendas','gestao_adm_vendas'].includes(profile.papel);
   const podeEditarAcordo = modulo === 'administracao_vendas' && ['admin','financeiro','adm_vendas','gestao_adm_vendas'].includes(profile.papel);
 
-  useEffect(() => { const timer = setTimeout(() => carregar(), 300); return () => clearTimeout(timer); }, [paginaClientes, busca, somenteSemCodigo]);
+  useEffect(() => { const timer = setTimeout(() => carregar(), 300); return () => clearTimeout(timer); }, [paginaClientes, busca, somenteSemCodigo, incluirInativos]);
   useEffect(() => { (async () => {
     // O cadastro DA0 grava a descrição na coluna 'descricao', não 'nome'.
     // A consulta anterior falhava silenciosamente e ocultava todos os vínculos na tela de Clientes.
@@ -5531,6 +5533,7 @@ function PaginaClientes({ profile, modulo }) {
       // Cliente nascido de ficha só aparece depois de aprovado em todas as etapas (campo calculado no banco).
       q = q.is('mc_cliente_liberado', true);
       if (Array.isArray(idsVisiveis)) q = q.in('vendedor_id', idsVisiveis);
+      if (!incluirInativos) q = q.or('ativo.is.null,ativo.eq.true');
       if (somenteSemCodigo) q = q.or('codigo_totvs.is.null,codigo_totvs.eq.');
       if (filtro) q = q.or(['razao_social','nome_fantasia','cnpj_cpf','codigo_totvs','cidade'].map(k => k + '.ilike.%' + filtro + '%').join(','));
       const { data, count, error } = await q;
@@ -5874,6 +5877,8 @@ function PaginaClientes({ profile, modulo }) {
         title: 'Excel com os clientes sem tabela de preço e os clientes cuja tabela está sem itens' }, exportandoSemPreco ? 'Gerando...' : '↓ Clientes sem preço (Excel)'),
       h('label', { style: { display: 'flex', gap: 6, alignItems: 'center', cursor: 'pointer', fontSize: 13, fontWeight: 600 } },
         h('input', { type: 'checkbox', checked: somenteSemCodigo, onChange: e => { setPaginaClientes(0); setSomenteSemCodigo(e.target.checked); } }), 'Sem Código TOTVS'),
+      h('label', { style: { display: 'flex', gap: 6, alignItems: 'center', cursor: 'pointer', fontSize: 13, fontWeight: 600 }, title: 'Marcado: mostra clientes ativos e inativos. Desmarcado: só os ativos.' },
+        h('input', { type: 'checkbox', checked: incluirInativos, onChange: e => { setPaginaClientes(0); setIncluirInativos(e.target.checked); } }), 'Clientes inativos'),
       h('input', {
         className: 'form-input',
         style: { maxWidth: 300 },
@@ -6057,7 +6062,8 @@ function PaginaClientes({ profile, modulo }) {
                           })
                         : h('span', { className: 'mono' }, c.codigo_totvs || '—'))),
                     h('td', null, !String(c.codigo_totvs || '').trim() ? h('span', { className: 'badge badge-yellow' }, 'Sem Código') : h('span', { className: 'badge badge-green' }, 'Com Código')),
-                    h('td',{className:'strong'},h('button',{className:'btn btn-secondary btn-sm',onClick:()=>setContaCorrenteCliente(c),title:'Abrir conta corrente'},c.razao_social||'—')),
+                    h('td',{className:'strong'},h('button',{className:'btn btn-secondary btn-sm',onClick:()=>setContaCorrenteCliente(c),title:'Abrir conta corrente'},c.razao_social||'—'),
+                      c.ativo===false&&h('span',{className:'badge badge-red',style:{marginLeft:6}},'Inativo')),
                     h('td', null, c.nome_fantasia || '—'),
                     h('td', { className: 'mono' }, c.cnpj_cpf || '—'),
                     h('td', null, (c.cidade || '—') + (c.estado ? '/' + c.estado : '')),
