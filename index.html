@@ -660,10 +660,11 @@ function menuForModulo(modulo, papel, papelReal=papel) {
   if (modulo === 'vendas') {
     const itens=[
       {id:'dashboard',label:'Dashboard',icon:'◳'},{id:'emissao',label:'Cadastro de Ficha',icon:'+'},
+      {id:'atualizacao_cliente',label:'Atualização de Cliente',icon:'↻'},
       {id:'clientes',label:'Clientes',icon:'☺'},{id:'solicitacoes',label:'Solicitações',icon:'⚒'},
       {id:'pendencias',label:'Pendências',icon:'⚑'},{id:'fichas',label:'Fichas',icon:'≡'},
       {id:'visitas_tecnicas_vendas',label:'Visitas Técnicas',icon:'▦'}];
-    return itens.filter(x=>x.id!=='emissao'||['vendedor','supervisor','coordenador','admin'].includes(papel))
+    return itens.filter(x=>!['emissao','atualizacao_cliente'].includes(x.id)||['vendedor','supervisor','coordenador','admin'].includes(papel))
       // Consulta das visitas técnicas da carteira: só Vendedor, Supervisor e Coordenador (e Administrador).
       .filter(x=>x.id!=='visitas_tecnicas_vendas'||['vendedor','supervisor','coordenador','admin'].includes(papel));
   }
@@ -858,7 +859,7 @@ function ToastProvider({ children }) {
 function linkSistema() { return window.location.origin + window.location.pathname; }
 
 function msgAprovacao(ficha, etapaLabel) {
-  return `📋 Ficha de cliente aguardando sua aprovação\n*${ficha.razao_social}* (${ficha.cnpj_cpf})\nEtapa: ${etapaLabel}\n\nAcesse o sistema para aprovar ou reprovar:\n${linkSistema()}`;
+  return `📋 ${ficha.tipo==='atualizacao'?'Atualização de cliente':'Ficha de cliente'} aguardando sua aprovação\n*${ficha.razao_social}* (${ficha.cnpj_cpf})\nEtapa: ${etapaLabel}\n\nAcesse o sistema para aprovar ou reprovar:\n${linkSistema()}`;
 }
 
 function ehCelularWhats() {
@@ -2234,7 +2235,8 @@ function identificacaoCliente(c) {
 function identificacaoFichaCliente(f) {
   if (!f) return 'SEM CÓDIGO — Cliente não identificado';
   const codigo = f.codigo_totvs || (f.clientes && f.clientes.codigo_totvs) || 'SEM CÓDIGO';
-  return codigo + ' — ' + (f.razao_social || f.nome_fantasia || f.clientes?.nome_fantasia || 'Cliente não identificado');
+  // Ficha de atualização não traz o código TOTVS do cliente: mostra só o nome, sem "SEM CÓDIGO".
+  return (f.tipo === 'atualizacao' ? 'ATUALIZAÇÃO · ' + (codigo === 'SEM CÓDIGO' ? '' : codigo + ' — ') : codigo + ' — ') +(f.razao_social || f.nome_fantasia || f.clientes?.nome_fantasia || 'Cliente não identificado');
 }
 function prefixoSolicitacao(s) {
   if (!s) return 'SOL';
@@ -3147,6 +3149,7 @@ function DetalheFicha({ ficha, onClose, onCorrigirQuantidades, onPrazoContratoSa
       h(Campo,{label:'Motivo do cancelamento',obrigatorio:true},
         h('textarea',{className:'form-textarea',rows:3,maxLength:1000,value:cancelando.motivo,autoFocus:true,
           onChange:e=>setCancelando(a=>a?{...a,motivo:e.target.value}:a)}))),
+    f.tipo==='atualizacao'&&h(ComparativoAtualizacao,{ficha:f}),
     h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: 20 } },
       h('div', null,
         h('div', { className: 'section-title' }, 'Dados Básicos'),
@@ -3182,7 +3185,7 @@ function DetalheFicha({ ficha, onClose, onCorrigirQuantidades, onPrazoContratoSa
         
         
         linhaInfo('Bonificação de Negociação',Number(f.bonificacao_percentual)>0?fmtNum(f.bonificacao_percentual)+'% · '+(f.bonificacao_periodicidade||'')+' · '+(f.bonificacao_modalidade||''):'Não'),
-        linhaInfo('Verba de Introdução',f.verba_introducao?fmtMoeda(f.verba_introducao)+' em '+(f.duracao_verba||'—')+' meses':'Não'),
+        linhaInfo(f.tipo==='atualizacao'?'Nova Verba de Manutenção':'Verba de Introdução',f.verba_introducao?fmtMoeda(f.verba_introducao)+' em '+(f.duracao_verba||'—')+' meses':'Não'),
         linhaInfo('Técnico panificação', f.tecnico_panificacao ? 'Sim' + (f.senioridade_tecnico ? ' · ' + f.senioridade_tecnico : '') : 'Não')),
       h('div', null,
         f.credito_liberado && h('div', { style: { marginBottom: 12 } },
@@ -3276,6 +3279,322 @@ function DetalheFicha({ ficha, onClose, onCorrigirQuantidades, onPrazoContratoSa
 }
 
 // =====================================================================
+// PAGINA: ATUALIZACAO DE CLIENTE (ficha de atualização da negociação)
+// A atualização é uma ficha (tipo 'atualizacao') ligada a um cliente que já existe.
+// Percorre a mesma fila de aprovação da ficha de cliente novo e fica como histórico.
+// =====================================================================
+const SITUACAO_FICHA_HIST = { aprovada: 'Aprovada', em_aprovacao: 'Em aprovação', reprovada: 'Reprovada', ajuste: 'Devolvida para ajuste', cancelada: 'Cancelada' };
+const FORM_ATUALIZACAO_VAZIO = { preco_kg: '', consumo_previsto: '', contrato: '', contrato_prazo_meses: '', verba_introducao: '', duracao_verba: '',
+  bonificacao_percentual: '', bonificacao_periodicidade: '', bonificacao_modalidade: 'Produto', tecnico_panificacao: '', senioridade_tecnico: '', tecnico_periodicidade: '', observacoes: '' };
+// comVerba = false: parte dos valores vigentes; a verba é sempre uma verba NOVA, então começa em branco.
+function formAtualizacaoDaFicha(x, comVerba) {
+  const b = formDaFicha(x || {}), o = {};
+  Object.keys(FORM_ATUALIZACAO_VAZIO).forEach(k => { o[k] = b[k] ?? FORM_ATUALIZACAO_VAZIO[k]; });
+  if (!comVerba) { o.verba_introducao = ''; o.duracao_verba = ''; o.observacoes = ''; }
+  return o;
+}
+function linhasNegociacaoFicha(x) {
+  if (!x) return {};
+  return {
+    'Preço Kg (Francês)': x.preco_kg != null ? fmtMoeda(x.preco_kg) : '—',
+    'Consumo (pães/dia)': x.consumo_previsto != null ? fmtNum(x.consumo_previsto) : '—',
+    'Faturamento previsto/mês': x.faturamento_previsto != null ? fmtMoeda(x.faturamento_previsto) : '—',
+    'Verba': Number(x.verba_introducao) > 0 ? fmtMoeda(x.verba_introducao) + ' em ' + (x.duracao_verba || '—') + ' meses' : 'Não',
+    'Bonificação de Negociação': Number(x.bonificacao_percentual) > 0 ? fmtNum(x.bonificacao_percentual) + '% · ' + (x.bonificacao_periodicidade || '') + ' · ' + (x.bonificacao_modalidade || '') : 'Não',
+    'Técnico de Panificação': x.tecnico_panificacao ? 'Sim' + (x.senioridade_tecnico ? ' · ' + x.senioridade_tecnico : '') + (x.tecnico_periodicidade ? ' · ' + x.tecnico_periodicidade : '') : (x.tecnico_panificacao === false ? 'Não' : '—'),
+    'Contrato': x.contrato ? 'Sim' + (x.contrato_prazo_meses ? ' · ' + x.contrato_prazo_meses + ' meses' : '') : (x.contrato === false ? 'Não' : '—')
+  };
+}
+// Ficha aprovada mais recente do cliente, anterior à ficha informada (lista vem da mais nova para a mais antiga).
+function fichaVigenteAntes(fichas, ficha) {
+  const limite = ficha && ficha.created_at ? new Date(ficha.created_at).getTime() : Infinity;
+  return (fichas || []).find(x => x.situacao === 'aprovada' && (!ficha || x.id !== ficha.id) && new Date(x.created_at).getTime() < limite) || null;
+}
+
+// Quadro "antes x nesta atualização", para quem aprova e para o detalhe da ficha.
+function ComparativoAtualizacao({ ficha }) {
+  const [estado, setEstado] = useState({ carregando: true, anterior: null, erro: '' });
+  useEffect(() => {
+    let ativo = true;
+    setEstado({ carregando: true, anterior: null, erro: '' });
+    sb.rpc('mc_historico_fichas_cliente', { p_cliente: ficha.cliente_id }).then(r => {
+      if (!ativo) return;
+      if (r.error) return setEstado({ carregando: false, anterior: null, erro: r.error.message });
+      setEstado({ carregando: false, anterior: fichaVigenteAntes((r.data || {}).fichas, ficha), erro: '' });
+    });
+    return () => { ativo = false; };
+  }, [ficha.id, ficha.cliente_id]);
+  const depois = linhasNegociacaoFicha(ficha), antes = linhasNegociacaoFicha(estado.anterior);
+  return h('div', { className: 'card', style: { marginBottom: 14, borderColor: 'var(--accent)', cursor: 'default' }, onClick: e => e.stopPropagation() },
+    h('div', { className: 'section-title' }, 'Atualização de cliente — o que muda'),
+    estado.carregando ? h('div', { className: 'page-sub' }, 'Carregando a negociação anterior...')
+    : h(React.Fragment, null,
+        estado.erro && h('div', { className: 'page-sub', style: { color: 'var(--danger)' } }, 'Não foi possível consultar a negociação anterior: ' + estado.erro),
+        !estado.erro && !estado.anterior && h('div', { className: 'page-sub', style: { marginBottom: 8 } }, 'Este cliente não tem ficha aprovada anterior no sistema. Abaixo, a negociação informada nesta atualização.'),
+        h('div', { className: 'table-wrap' }, h('table', null,
+          h('thead', null, h('tr', null,
+            h('th', null, 'Item'),
+            h('th', null, estado.anterior ? 'Antes (' + (estado.anterior.codigo || 'ficha') + ' · ' + fmtData(estado.anterior.created_at) + ')' : 'Antes'),
+            h('th', null, 'Nesta atualização'))),
+          h('tbody', null, Object.keys(depois).map(k => {
+            const rotulo = k === 'Verba' ? 'Nova Verba de Manutenção' : k;
+            const mudou = !!estado.anterior && k !== 'Verba' && antes[k] !== depois[k];
+            const novaVerba = k === 'Verba' && depois[k] !== 'Não';
+            return h('tr', { key: k },
+              h('td', null, rotulo),
+              h('td', { className: 'mono' }, estado.anterior ? antes[k] : '—'),
+              h('td', { className: 'mono' + (mudou || novaVerba ? ' strong' : ''), style: mudou || novaVerba ? { color: 'var(--accent)' } : null },
+                depois[k] + (mudou ? '  ●' : '')));
+          })))),
+        ficha.tabela_preco_pendente && h('div', { className: 'page-sub', style: { marginTop: 8, color: '#9a3412' } },
+          'Tabela de preço a definir: não há uma única tabela ativa com esse preço do Francês. A Adm. de Vendas precisa ajustar a tabela do cliente.')));
+}
+
+// fichaAjuste = { ficha, recusa }: atualização devolvida para ajuste (reenvia em vez de criar).
+function PaginaAtualizacaoCliente({ profile, onSaved, fichaAjuste, onCancel }) {
+  const toast = useToast();
+  const [busca, setBusca] = useState('');
+  const [resultados, setResultados] = useState(null);
+  const [buscando, setBuscando] = useState(false);
+  const [cliente, setCliente] = useState(null);
+  const [hist, setHist] = useState(null);
+  const [erroHist, setErroHist] = useState('');
+  const [f, setF] = useState(() => fichaAjuste ? formAtualizacaoDaFicha(fichaAjuste.ficha, true) : FORM_ATUALIZACAO_VAZIO);
+  const [salvando, setSalvando] = useState(false);
+  const [destinatarios, setDestinatarios] = useState([]);
+  const set = (campo, valor) => setF(prev => ({ ...prev, [campo]: valor }));
+  const clienteId = fichaAjuste ? fichaAjuste.ficha.cliente_id : (cliente && cliente.id);
+
+  async function buscar(e) {
+    if (e) e.preventDefault();
+    const termo = busca.replace(/[,()%*\\]/g, ' ').trim();
+    if (termo.length < 2) return toast('Digite ao menos 2 caracteres para buscar.', 'error');
+    setBuscando(true);
+    const padrao = '%' + termo.replace(/\s+/g, '%') + '%';
+    const r = await sb.from('clientes').select('id,codigo_totvs,razao_social,nome_fantasia,cnpj_cpf,cidade,estado')
+      .or('ativo.is.null,ativo.eq.true')
+      .or(['razao_social', 'nome_fantasia', 'codigo_totvs', 'cnpj_cpf'].map(c => c + '.ilike.' + padrao).join(','))
+      .order('razao_social').limit(30);
+    setBuscando(false);
+    if (r.error) return toast('Não foi possível buscar clientes: ' + r.error.message, 'error');
+    setResultados(r.data || []);
+  }
+
+  useEffect(() => {
+    if (!clienteId) { setHist(null); setErroHist(''); return; }
+    let ativo = true;
+    setHist(null); setErroHist('');
+    sb.rpc('mc_historico_fichas_cliente', { p_cliente: clienteId }).then(r => {
+      if (!ativo) return;
+      if (r.error) { setErroHist(r.error.message); setHist({ fichas: [], bonificacoes: [] }); return; }
+      const dados = r.data || { fichas: [], bonificacoes: [] };
+      setHist(dados);
+      // Formulário parte da negociação vigente; no ajuste, mantém o que o vendedor já tinha informado.
+      if (!fichaAjuste) {
+        const base = fichaVigenteAntes(dados.fichas, null);
+        setF(base ? formAtualizacaoDaFicha(base, false) : FORM_ATUALIZACAO_VAZIO);
+      }
+    });
+    return () => { ativo = false; };
+  }, [clienteId]);
+
+  const vigente = hist ? fichaVigenteAntes(hist.fichas, fichaAjuste ? fichaAjuste.ficha : null) : null;
+  const atuais = linhasNegociacaoFicha(vigente);
+  const atual = chave => vigente && h('div', { style: { fontSize: 12, color: 'var(--text-muted)', marginTop: 4 } }, 'Atual: ' + atuais[chave]);
+  const verba = moedaParaNumero(f.verba_introducao) || 0;
+  const temVerba = verba > 0;
+  const temTecnico = f.tecnico_panificacao === 'Sim';
+  const pct = Number(f.bonificacao_percentual) || 0;
+  const faturamento = (() => { const p = moedaParaNumero(f.preco_kg), c = Number(f.consumo_previsto); return (p && c) ? p * c * PESO_PAO_KG * DIAS_MES : null; })();
+  const emAprovacao = hist ? (hist.fichas || []).filter(x => x.tipo === 'atualizacao' && x.situacao === 'em_aprovacao' && (!fichaAjuste || x.id !== fichaAjuste.ficha.id)) : [];
+
+  async function salvar() {
+    const obrig = [['preco_kg', 'Preço Kg (Francês)'], ['consumo_previsto', 'Consumo (pães/dia)'], ['contrato', 'Contrato'], ['tecnico_panificacao', 'Técnico de Panificação']];
+    if (f.contrato === 'Sim') obrig.push(['contrato_prazo_meses', 'Prazo do contrato']);
+    const faltando = obrig.filter(([k]) => !String(f[k] || '').trim()).map(([, l]) => l);
+    if (faltando.length) return toast('Preencha: ' + faltando.join(', '), 'error');
+    const preco = moedaParaNumero(f.preco_kg);
+    if (!(preco > 0) || preco > 9.99) return toast('Preço do Kg: máximo de 1 dígito inteiro e 2 decimais (ex.: 7,50).', 'error');
+    if (!/^\d+$/.test(String(f.consumo_previsto)) || Number(f.consumo_previsto) < 1) return toast('Informe o Consumo em pães por dia, número inteiro sem ponto nem vírgula (ex.: 1300).', 'error');
+    const prazoContrato = Number(f.contrato_prazo_meses);
+    if (f.contrato === 'Sim' && (!/^\d+$/.test(String(f.contrato_prazo_meses)) || prazoContrato < 1 || prazoContrato > 2147483647))
+      return toast('Informe o prazo do contrato em meses inteiros positivos.', 'error');
+    if (temVerba && (!/^\d+$/.test(String(f.duracao_verba)) || Number(f.duracao_verba) < 1 || Number(f.duracao_verba) > 120))
+      return toast('Informe o prazo da verba em meses (1 a 120).', 'error');
+    if (pct < 0 || pct > 100) return toast('Bonificação deve estar entre 0% e 100%.', 'error');
+    if (pct > 0 && !f.bonificacao_periodicidade) return toast('Informe a periodicidade da bonificação.', 'error');
+    if (temTecnico && !f.senioridade_tecnico) return toast('Informe a Senioridade do Técnico.', 'error');
+    if (temTecnico && !f.tecnico_periodicidade) return toast('Informe a periodicidade do Técnico.', 'error');
+
+    const dados = {
+      preco_kg: preco, consumo_previsto: Number(f.consumo_previsto),
+      contrato: f.contrato === 'Sim', contrato_prazo_meses: f.contrato === 'Sim' ? prazoContrato : null,
+      verba_introducao: verba, verbas_acordo: verba, duracao_verba: temVerba ? String(f.duracao_verba).trim() : null,
+      tecnico_panificacao: temTecnico, senioridade_tecnico: temTecnico ? f.senioridade_tecnico : null,
+      tecnico_periodicidade: temTecnico ? f.tecnico_periodicidade : null,
+      bonificacao_percentual: pct, bonificacao_periodicidade: pct > 0 ? f.bonificacao_periodicidade : null,
+      bonificacao_modalidade: pct > 0 ? f.bonificacao_modalidade : null,
+      observacoes: f.observacoes.trim().toLocaleUpperCase('pt-BR') || null };
+    setSalvando(true);
+    const winRef = preAbrirJanelaWhats(); // abre já no gesto do usuário
+    let nova, error, etapaReenvio;
+    if (fichaAjuste) {
+      // O reenvio regrava a ficha inteira: os dados cadastrais seguem os que ela já tinha.
+      const { usuarios, ficha_aprovacoes, clientes, ...original } = fichaAjuste.ficha;
+      const r = await sb.rpc('mc_reenviar_ficha_ajustada', { p_ficha: original.id, p_aprovacao: fichaAjuste.recusa.id,
+        p_recusado_em: fichaAjuste.recusa.decidido_em ?? null, p_dados: { ...original, ...dados } });
+      error = r.error; nova = { ...original, ...dados }; etapaReenvio = typeof r.data === 'string' ? r.data : null;
+    } else {
+      const r = await sb.rpc('mc_criar_ficha_atualizacao', { p_cliente: clienteId, p_dados: dados });
+      error = r.error && /mc_criar_ficha_atualizacao|schema cache/i.test(r.error.message || '')
+        ? { message: 'A Atualização de Cliente ainda não está disponível no banco (migração 20261213_ficha_atualizacao_cliente.sql).' } : r.error;
+      nova = r.data;
+    }
+    if (error || !nova) { setSalvando(false); if (winRef && !winRef.closed) winRef.close(); return toast((error && error.message) || 'Não foi possível salvar a atualização.', 'error'); }
+    const varios = await avisarProximo(nova.id, 0, nova, winRef);
+    setSalvando(false);
+    if (fichaAjuste) {
+      if (varios.length) agendarAvisoWhats(varios, varios[0]._msg);
+      toast(etapaReenvio && etapaReenvio === fichaAjuste.recusa.etapa
+        ? 'Atualização ajustada e reenviada. Ela voltou para a etapa que devolveu: ' + (ROLE_LABELS[etapaReenvio] || etapaReenvio) + '.'
+        : 'Atualização ajustada e reenviada. A aprovação recomeça do início da fila.', 'success');
+      onSaved();
+      return;
+    }
+    toast('Atualização enviada para aprovação!', 'success');
+    setDestinatarios(varios);
+    setCliente(null); setResultados(null); setBusca(''); setF(FORM_ATUALIZACAO_VAZIO);
+    if (!varios.length) onSaved();
+  }
+
+  const identificacao = c => (c.codigo_totvs || 'SEM CÓDIGO') + ' — ' + (c.razao_social || c.nome_fantasia || 'Cliente');
+  const dadosCliente = fichaAjuste ? { codigo_totvs: hist && hist.cliente && hist.cliente.codigo_totvs, razao_social: fichaAjuste.ficha.razao_social,
+    nome_fantasia: fichaAjuste.ficha.nome_fantasia, cnpj_cpf: fichaAjuste.ficha.cnpj_cpf, cidade: fichaAjuste.ficha.cidade, estado: fichaAjuste.ficha.estado } : cliente;
+
+  return h('div', null,
+    h('div', { className: 'page-head' },
+      h('div', null,
+        h('div', { className: 'page-title' }, fichaAjuste ? 'Ajustar atualização de cliente' : 'Atualização de Cliente'),
+        h('div', { className: 'page-sub' }, fichaAjuste ? codigoAuditoria(fichaAjuste.ficha, 'FIC') + ' · ' + (fichaAjuste.ficha.razao_social || '')
+          : 'Nova negociação para um cliente que já existe, com aprovação e histórico')),
+      fichaAjuste && h('button', { type: 'button', className: 'btn btn-secondary', disabled: salvando, onClick: onCancel }, '← Voltar sem alterar')),
+
+    fichaAjuste && h('div', { className: 'card', style: { borderColor: 'var(--accent)' } },
+      h('strong', null, 'Atualização devolvida para ajuste · ' + (ROLE_LABELS[fichaAjuste.recusa.etapa] || fichaAjuste.recusa.etapa)),
+      linhaInfo('Motivo', fichaAjuste.recusa.observacao || 'Sem observação registrada'),
+      h('div', { className: 'page-sub' }, 'Corrija o que for preciso e reenvie. Se algum valor mudar, a aprovação recomeça do início da fila.')),
+
+    destinatarios.length > 0 && h('div', { className: 'card', style: { borderColor: 'var(--accent)' } },
+      h('div', { className: 'card-title' }, 'Avisar no WhatsApp'),
+      h('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap' } },
+        destinatarios.map(d => h('button', { key: d.id, className: 'btn btn-secondary btn-sm', onClick: () => abrirWhats(d.telefone, d._msg) }, 'Enviar para ' + d.nome)),
+        h('button', { className: 'btn btn-primary btn-sm', onClick: () => { setDestinatarios([]); onSaved(); } }, 'Concluir'))),
+
+    !clienteId && h('div', { className: 'card' },
+      h('div', { className: 'section-title' }, 'Selecione o cliente'),
+      h('form', { onSubmit: buscar, style: { display: 'flex', gap: 8, flexWrap: 'wrap' } },
+        h('input', { className: 'form-input', style: { flex: '1 1 260px' }, placeholder: 'Razão social, nome fantasia, código TOTVS ou CNPJ', 'aria-label': 'Buscar cliente',
+          value: busca, onChange: e => setBusca(e.target.value) }),
+        h('button', { type: 'submit', className: 'btn btn-primary', disabled: buscando }, buscando ? 'Buscando...' : 'Buscar')),
+      resultados && (resultados.length === 0
+        ? h('div', { className: 'page-sub', style: { marginTop: 12 } }, 'Nenhum cliente ativo da sua carteira corresponde à busca.')
+        : h('div', { className: 'table-wrap', style: { marginTop: 12 } }, h('table', null,
+            h('thead', null, h('tr', null, ['Cliente', 'CNPJ', 'Cidade', ''].map((c, i) => h('th', { key: i }, c)))),
+            h('tbody', null, resultados.map(c => h('tr', { key: c.id },
+              h('td', { className: 'strong' }, identificacao(c),
+                c.nome_fantasia && c.nome_fantasia !== c.razao_social && h('div', { style: { fontSize: 11, fontWeight: 400, color: 'var(--text-muted)' } }, 'Fantasia: ' + c.nome_fantasia)),
+              h('td', { className: 'mono' }, c.cnpj_cpf || '—'),
+              h('td', null, (c.cidade || '—') + (c.estado ? '/' + c.estado : '')),
+              h('td', null, h('button', { type: 'button', className: 'btn btn-secondary btn-sm', onClick: () => setCliente(c) }, 'Selecionar')))))))),
+      resultados && resultados.length === 30 && h('div', { className: 'page-sub', style: { marginTop: 8 } }, 'Mostrando os 30 primeiros. Refine a busca se o cliente não estiver na lista.')),
+
+    clienteId && dadosCliente && h('div', { className: 'card', style: { display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: 12 } },
+      h('div', null,
+        h('div', { style: { fontSize: 16, fontWeight: 600 } }, identificacao(dadosCliente)),
+        h('div', { className: 'page-sub' }, [dadosCliente.cnpj_cpf, (dadosCliente.cidade || '') + (dadosCliente.estado ? '/' + dadosCliente.estado : ''),
+          hist && hist.cliente && hist.cliente.tabela_preco ? 'Tabela de preço ' + hist.cliente.tabela_preco : null].filter(Boolean).join(' · '))),
+      !fichaAjuste && h('button', { type: 'button', className: 'btn btn-secondary btn-sm', disabled: salvando, onClick: () => { setCliente(null); setF(FORM_ATUALIZACAO_VAZIO); } }, 'Trocar cliente')),
+
+    clienteId && h('div', { className: 'card' },
+      h('div', { className: 'section-title' }, 'Histórico do cliente'),
+      hist === null ? h('div', { className: 'page-sub' }, 'Carregando histórico...')
+      : h(React.Fragment, null,
+          erroHist && h('div', { className: 'page-sub', style: { color: 'var(--danger)' } }, 'Não foi possível consultar o histórico: ' + erroHist),
+          !erroHist && !(hist.fichas || []).length && h('div', { className: 'page-sub' }, 'Este cliente ainda não tem ficha no sistema (cadastro vindo do TOTVS). Esta atualização será o primeiro registro do histórico.'),
+          emAprovacao.length > 0 && h('div', { className: 'page-sub', style: { color: '#9a3412', marginBottom: 8 } },
+            'Atenção: já existe atualização em aprovação para este cliente (' + emAprovacao.map(x => x.codigo).join(', ') + ').'),
+          (hist.fichas || []).length > 0 && h('div', { className: 'table-wrap' }, h('table', null,
+            h('thead', null, h('tr', null, ['Ficha', 'Tipo', 'Criação', 'Situação', 'Preço Kg', 'Pães/dia', 'Verba', 'Bonif. negociação', 'Técnico', 'Contrato'].map(c => h('th', { key: c }, c)))),
+            h('tbody', null, hist.fichas.map(x => { const l = linhasNegociacaoFicha(x); return h('tr', { key: x.id },
+              h('td', { className: 'mono strong' }, x.codigo || '—'),
+              h('td', null, x.tipo === 'atualizacao' ? 'Atualização' : 'Cliente novo'),
+              h('td', { className: 'mono' }, fmtData(x.created_at)),
+              h('td', null, (SITUACAO_FICHA_HIST[x.situacao] || x.situacao) + (x.situacao === 'em_aprovacao' && x.etapa_atual ? ' · ' + (ROLE_LABELS[x.etapa_atual] || x.etapa_atual) : '')
+                + (x.situacao === 'aprovada' && x.aprovada_em ? ' em ' + fmtData(x.aprovada_em) : '')),
+              h('td', { className: 'mono' }, l['Preço Kg (Francês)']),
+              h('td', { className: 'mono' }, l['Consumo (pães/dia)']),
+              h('td', { className: 'mono' }, l['Verba']),
+              h('td', null, l['Bonificação de Negociação']),
+              h('td', null, l['Técnico de Panificação']),
+              h('td', null, l['Contrato'])); })))),
+          (hist.bonificacoes || []).length > 0 && h('div', { style: { marginTop: 14 } },
+            h('div', { className: 'sub-title' }, 'Bonificações no Conta Corrente'),
+            hist.bonificacoes.map(k => h('div', { key: k.id, style: { fontSize: 13, padding: '4px 0' } },
+              k.tipo === 'introducao'
+                ? h(React.Fragment, null, h('b', null, (k.ficha_tipo === 'atualizacao' ? 'Verba de Manutenção' : 'Verba de Introdução') + ': '),
+                    fmtMoeda(k.valor_acordado) + ' em ' + k.meses + ' meses · início ' + fmtData(k.data_inicio)
+                    + ' · utilizado ' + fmtMoeda(k.realizado) + ' · saldo ' + fmtMoeda(Number(k.valor_acordado || 0) - Number(k.realizado || 0)))
+                : h(React.Fragment, null, h('b', null, 'Bonificação de Negociação: '),
+                    fmtNum(k.percentual) + '% · ' + ({ todos: 'Todos os pedidos', mensal: '1 pedido do mês', unica: '1 parcela' }[k.periodicidade] || k.periodicidade) + ' · ' + k.modalidade
+                    + ' · início ' + fmtData(k.data_inicio) + ' · ' + (k.ativo ? 'vigente' : 'encerrada')),
+              k.ficha_codigo && h('span', { style: { color: 'var(--text-muted)' } }, '  (' + k.ficha_codigo + ')')))))),
+
+    clienteId && hist !== null && h('div', { className: 'card' },
+      h('div', { className: 'section-title' }, 'Nova negociação'),
+      vigente && h('div', { className: 'page-sub', style: { marginBottom: 12 } }, 'Os campos já vêm com a negociação vigente (' + (vigente.codigo || 'ficha') + '). Altere só o que mudou.'),
+      h('div', { className: 'form-grid' },
+        h(Campo, { label: 'Preço Kg (Francês)', obrigatorio: true },
+          h(Input, { value: f.preco_kg, inputMode: 'numeric', placeholder: '0,00', onChange: e => set('preco_kg', mascaraMoeda(String(e.target.value).replace(/\D/g, '').replace(/^0+(?=\d)/, '').slice(0, 3))) }),
+          atual('Preço Kg (Francês)')),
+        h(Campo, { label: 'Consumo (pães/dia)', obrigatorio: true },
+          h(Input, { type: 'text', inputMode: 'numeric', pattern: '[0-9]*', maxLength: 7, value: f.consumo_previsto, placeholder: 'ex: 1300', onChange: e => set('consumo_previsto', e.target.value.replace(/\D/g, '').replace(/^0+(?=\d)/, '')) }),
+          atual('Consumo (pães/dia)')),
+        h('div', { style: { gridColumn: '1/-1', fontSize: 12, color: 'var(--text-muted)' } }, 'Ao aprovar, o cliente passa para a tabela de preço desse valor do Francês quando houver uma única tabela ativa com ele; senão, a Adm. de Vendas define a tabela.'),
+        h(Campo, { label: 'Nova Verba de Manutenção — Quantia (R$)' },
+          h(Input, { value: f.verba_introducao, inputMode: 'numeric', placeholder: '0,00', onChange: e => { const v = mascaraMoeda(e.target.value); setF(prev => ({ ...prev, verba_introducao: v, duracao_verba: (moedaParaNumero(v) || 0) > 0 ? prev.duracao_verba : '' })); } })),
+        h(Campo, { label: 'Prazo da verba (meses)', obrigatorio: temVerba },
+          h(Input, { type: 'number', min: 1, max: 120, step: 1, value: f.duracao_verba, disabled: !temVerba, placeholder: 'Ex.: 10', onChange: e => set('duracao_verba', e.target.value.replace(/\D/g, '')) })),
+        h('div', { style: { gridColumn: '1/-1', fontSize: 12, color: 'var(--text-muted)' } }, 'Informe só a verba NOVA desta negociação (ex.: mais R$ 50.000,00 em 10 meses). Ela entra no Conta Corrente quando a Diretoria aprovar, sem apagar a anterior. Deixe em branco se não houver verba nova.'),
+        h(Campo, { label: 'Bonificação de Negociação (%)' },
+          h(Input, { type: 'number', min: 0, max: 100, step: '0.01', value: f.bonificacao_percentual, onChange: e => set('bonificacao_percentual', e.target.value) }),
+          atual('Bonificação de Negociação')),
+        h(Campo, { label: 'Periodicidade da Negociação', obrigatorio: pct > 0 }, h('select', { className: 'form-select', value: f.bonificacao_periodicidade, disabled: !(pct > 0), onChange: e => set('bonificacao_periodicidade', e.target.value) },
+          h('option', { value: '' }, 'Selecione'), h('option', { value: 'Todos os pedidos' }, 'Todos os pedidos'), h('option', { value: 'Mensal' }, '1 pedido do mês'), h('option', { value: 'Bonificação única' }, '1 parcela'))),
+        h(Campo, { label: 'Tipo de aplicação' }, h('select', { className: 'form-select', value: f.bonificacao_modalidade, disabled: !(pct > 0), onChange: e => set('bonificacao_modalidade', e.target.value) },
+          h('option', { value: 'Produto' }, 'Produto'), h('option', { value: 'Desconto financeiro' }, 'Desconto'))),
+        h('div', { style: { gridColumn: '1/-1', fontSize: 12, color: 'var(--text-muted)' } }, 'Se o percentual ou a forma mudar, a negociação vigente é encerrada e a nova passa a valer na aprovação da Diretoria. Zerar o percentual encerra a bonificação de negociação.'),
+        h(Campo, { label: 'Técnico de Panificação?', obrigatorio: true },
+          h(Select, { opcoes: ['Sim', 'Não'], value: f.tecnico_panificacao, onChange: e => { const v = e.target.value; setF(prev => ({ ...prev, tecnico_panificacao: v, senioridade_tecnico: v === 'Sim' ? prev.senioridade_tecnico : '', tecnico_periodicidade: v === 'Sim' ? prev.tecnico_periodicidade : '' })); } }),
+          atual('Técnico de Panificação')),
+        h(Campo, { label: 'Senioridade do Técnico', obrigatorio: temTecnico }, h(Select, { opcoes: ['Júnior', 'Pleno', 'Sênior'], value: f.senioridade_tecnico, disabled: !temTecnico, onChange: e => set('senioridade_tecnico', e.target.value) })),
+        h(Campo, { label: 'Periodicidade do Técnico', obrigatorio: temTecnico }, h(Select, { opcoes: ['Diário', 'Semanal', 'Quinzenal', 'Mensal'], value: f.tecnico_periodicidade, disabled: !temTecnico, onChange: e => set('tecnico_periodicidade', e.target.value) })),
+        h(Campo, { label: 'Contrato', obrigatorio: true },
+          h(Select, { opcoes: ['Sim', 'Não'], value: f.contrato, onChange: e => { const v = e.target.value; setF(prev => ({ ...prev, contrato: v, contrato_prazo_meses: v === 'Sim' ? prev.contrato_prazo_meses : '' })); } }),
+          atual('Contrato')),
+        f.contrato === 'Sim' && h(Campo, { label: 'Prazo do contrato (meses)', obrigatorio: true },
+          h(Input, { type: 'number', min: 1, step: 1, inputMode: 'numeric', value: f.contrato_prazo_meses, onChange: e => set('contrato_prazo_meses', e.target.value) }))),
+      faturamento !== null && h('div', { style: { marginTop: 14, padding: '10px 14px', background: 'var(--accent-subtle)', borderRadius: 'var(--radius-sm)', fontSize: 13 } },
+        'Faturamento previsto: ', h('strong', { style: { fontFamily: "'JetBrains Mono', monospace" } }, fmtMoeda(faturamento)),
+        h('span', { style: { color: 'var(--text-muted)' } }, ' / mês' + (vigente && vigente.faturamento_previsto != null ? '  ·  atual ' + fmtMoeda(vigente.faturamento_previsto) : ''))),
+      h('div', { style: { marginTop: 14 } },
+        h(Campo, { label: 'Observações (motivo da atualização)' },
+          h('textarea', { className: 'form-textarea', rows: 3, style: { textTransform: 'uppercase' }, value: f.observacoes, onChange: e => set('observacoes', e.target.value) }))),
+      h('div', { style: { marginTop: 16, display: 'flex', gap: 8, flexWrap: 'wrap' } },
+        h('button', { className: 'btn btn-primary', onClick: salvar, disabled: salvando }, salvando ? 'Enviando...' : fichaAjuste ? 'Reenviar para aprovação' : 'Enviar para aprovação'),
+        fichaAjuste && h('button', { type: 'button', className: 'btn btn-secondary', onClick: onCancel, disabled: salvando }, 'Cancelar'))));
+}
+
+// =====================================================================
 // PAGINA: FICHAS (tabela geral - hierarquia garantida pelo RLS)
 // =====================================================================
 function PaginaFichas({ profile, ehPreview, onChanged }) {
@@ -3355,7 +3674,7 @@ function PaginaFichas({ profile, ehPreview, onChanged }) {
   if (fichas === null) return h('div', { className: 'empty-state' }, 'Carregando...');
 
   // Ficha devolvida para ajuste: o vendedor edita no mesmo formulário do cadastro.
-  if (ajustando) return h(PaginaEmissao,{profile,fichaAjuste:ajustando,
+  if (ajustando) return h(ajustando.ficha.tipo==='atualizacao'?PaginaAtualizacaoCliente:PaginaEmissao,{profile,fichaAjuste:ajustando,
     onCancel:()=>setAjustando(null),
     onSaved:()=>{setAjustando(null);carregar();onChanged?.();}});
 
@@ -3418,6 +3737,9 @@ function PaginaFichas({ profile, ehPreview, onChanged }) {
               h('tbody', null,
                 filtradas.map(f => h('tr', { key: f.id, style: { cursor: 'pointer' }, onClick: () => setDetalhe(f) },
                   h('td', { className: 'strong' }, f.razao_social,
+                    f.tipo === 'atualizacao' && h('span', { className: 'badge badge-blue', style: { marginLeft: 8 } }, 'Atualização'),
+                    f.tabela_preco_pendente && h('span', { className: 'badge', title: 'Não há uma tabela ativa única com o novo preço do Francês. A Adm. de Vendas precisa definir a tabela do cliente.',
+                      style: { marginLeft: 8, background: '#fff7ed', color: '#9a3412' } }, 'Tabela de preço a definir'),
                     f.cancelada_em && h('span', { className: 'badge', title: f.cancelamento_motivo || '',
                       style: { marginLeft: 8, background: 'var(--danger-bg)', color: 'var(--danger)' } }, 'Cancelada'),
                     fantasiaDiferente(f) && h('div', { style: { fontSize: 11, fontWeight: 400, color: 'var(--text-muted)' } }, 'Fantasia: ' + fantasiaDiferente(f))),
@@ -4941,6 +5263,7 @@ function PaginaPendencias({ profile, visao, ehPreview, onChanged }) {
               etapa==='financeiro'&&h('span',{className:'badge badge-blue'},
                 ap.etapa==='analise_credito'?'Análise de Crédito':'Aprovação financeira')),
             ap.etapa!=='analise_credito'&&parecerCreditoDesfavoravel(f)&&blocoParecerCredito(f),
+            f.tipo==='atualizacao'&&h(ComparativoAtualizacao,{ficha:f}),
             h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(300px, 1fr))', gap: '2px 24px', marginBottom: 14, alignItems: 'start' } },
               linhaInfo('Vendedor', f.usuarios && f.usuarios.nome),
               linhaInfo('Cidade', (f.cidade || '') + (f.estado ? '/' + f.estado : '')),
@@ -5206,7 +5529,7 @@ function PaginaSolicitacoes({ profile, visao, modulo, ehPreview, onChanged }) {
   if (solicitacoes === null) return h('div', { className: 'empty-state' }, 'Carregando...');
 
   // Ficha devolvida para ajuste: o vendedor edita no mesmo formulário do cadastro.
-  if (ajustando) return h(PaginaEmissao,{profile,fichaAjuste:ajustando,
+  if (ajustando) return h(ajustando.ficha.tipo==='atualizacao'?PaginaAtualizacaoCliente:PaginaEmissao,{profile,fichaAjuste:ajustando,
     onCancel:()=>setAjustando(null),
     onSaved:()=>{setAjustando(null);carregar();onChanged?.();}});
 
@@ -7008,7 +7331,7 @@ function DashboardComercialV38({profile,visao,modulo}) {
     if(!ids.length){setClientes([]);setFichas([]);setSols([]);setAtividadePedidos([]);setErroAtividade('');return;}
     const [rc,rf]=await Promise.all([
       sb.from('clientes').select('id,codigo_totvs,razao_social,vendedor_id').in('vendedor_id',ids),
-      sb.from('fichas_clientes').select('id,codigo,razao_social,cnpj_cpf,cidade,estado,vendedor_id,faturamento_previsto,created_at,ficha_aprovacoes(status)').in('vendedor_id',ids)
+      sb.from('fichas_clientes').select('id,codigo,razao_social,cnpj_cpf,cidade,estado,vendedor_id,faturamento_previsto,created_at,ficha_aprovacoes(status)').neq('tipo','atualizacao').in('vendedor_id',ids)
     ]);
     const cls=rc.data||[]; setClientes(cls); setFichas(rf.data||[]);
     setCarregandoAtividade(true);
@@ -7202,7 +7525,7 @@ function PaginaDashboard({ profile, visao, ehPreview, modulo }) {
       let ids=null;
       if(!ehPreview) ids=await vendedoresVisiveis(profile);
       let q=sb.from('fichas_clientes')
-        .select('id,codigo,razao_social,cnpj_cpf,cidade,estado,vendedor_id,faturamento_previsto,created_at,usuarios:vendedor_id(nome),ficha_aprovacoes(status)');
+        .select('id,codigo,razao_social,cnpj_cpf,cidade,estado,vendedor_id,faturamento_previsto,created_at,usuarios:vendedor_id(nome),ficha_aprovacoes(status)').neq('tipo','atualizacao');
       if(Array.isArray(ids)){
         if(!ids.length){setDados(resumo([]));return;}
         q=q.in('vendedor_id',ids);
@@ -14745,6 +15068,7 @@ function App() {
   else if (paginaAtual === 'dashboard_admin') conteudo = h(PaginaDashboardAdmin,{profile});
   else if (paginaAtual === 'gamificacao') conteudo = profile.papel==='admin'?h(PaginaGamificacaoComercial,{profile}):h('div',{className:'empty-state'},'Acesso restrito ao administrador.');
   else if (paginaAtual === 'emissao') conteudo = h(PaginaEmissao, { profile, onSaved: () => setPagina('solicitacoes') });
+  else if (paginaAtual === 'atualizacao_cliente') conteudo = h(PaginaAtualizacaoCliente, { profile, onSaved: () => setPagina('solicitacoes') });
   else if (paginaAtual === 'fichas') conteudo = h(PaginaFichas, { profile, ehPreview, onChanged:atualizarContador });
   else if (paginaAtual === 'clientes') conteudo = h(PaginaClientes, { profile, modulo });
   else if (paginaAtual === 'solicitacoes') conteudo = h(PaginaSolicitacoes, { profile, visao, modulo, ehPreview, onChanged:atualizarContador });
