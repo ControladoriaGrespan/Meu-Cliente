@@ -3437,6 +3437,8 @@ function PaginaPendencias({ profile, visao, ehPreview, onChanged }) {
   const [usuariosManut,setUsuariosManut]=useState(()=>new Map());
   const [subStatusManut,setSubStatusManut]=useState('pendente');
   const [demandaAberta,setDemandaAberta]=useState(null);
+  // Endereço da demanda: { d, rua, numero, bairro, cidade, estado, cep, salvando }
+  const [enderecoDemanda,setEnderecoDemanda]=useState(null);
   // Desmembramento: { d, modo:'desmembrar'|'situacao', dados (mc_situacao_entrega), qtd:{chave:n}, salvando }
   const [desmembramento,setDesmembramento]=useState(null);
   const gruposDemanda=useMemo(()=>{
@@ -4257,6 +4259,34 @@ function PaginaPendencias({ profile, visao, ehPreview, onChanged }) {
     return st==='ag_rota'?'Ag. Rota':st==='roteirizada'?'Roteirizado':st==='programada'?'Agendada':st==='concluida'?'Concluído':st==='cancelada'?'Cancelada':'Pendente';
   }
   function abrirDemandaFila(d){setDemandaAberta(d);setDataLiberacao(d.data_prevista||'');}
+  // "Não informado", "S/N" e "--" são marcadores de endereço em branco.
+  const enderecoVazio=v=>{const t=String(v||'').trim();return !t||/^(n[aã]o informado|s\/n|--)$/i.test(t);};
+  const demandaSemEndereco=d=>!!d&&d.status!=='concluida'&&enderecoVazio(d.endereco_rua);
+  function abrirEnderecoDemanda(d){
+    const val=v=>enderecoVazio(v)?'':String(v).trim();
+    setEnderecoDemanda({d,rua:val(d.endereco_rua),numero:val(d.endereco_numero),bairro:val(d.endereco_bairro),
+      cidade:val(d.endereco_cidade),estado:val(d.endereco_estado),cep:val(d.endereco_cep),salvando:false});
+  }
+  async function salvarEnderecoDemanda(){
+    const e=enderecoDemanda;
+    if(!e||e.salvando)return;
+    if(!e.rua.trim())return toast('Informe a rua.','error');
+    if(!e.cidade.trim())return toast('Informe a cidade.','error');
+    if(!/^[A-Za-z]{2}$/.test(e.estado.trim()))return toast('Informe a UF com duas letras.','error');
+    const cep=e.cep.replace(/\D/g,'');
+    if(cep&&cep.length!==8)return toast('O CEP deve ter 8 dígitos.','error');
+    setEnderecoDemanda(a=>a?{...a,salvando:true}:a);
+    const {data,error}=await sb.rpc('mc_atualizar_endereco_demanda',{p_entrega:e.d.id,p_rua:e.rua.trim(),p_numero:e.numero.trim()||null,
+      p_bairro:e.bairro.trim()||null,p_cidade:e.cidade.trim(),p_estado:e.estado.trim().toUpperCase(),p_cep:cep||null});
+    if(error){
+      setEnderecoDemanda(a=>a?{...a,salvando:false}:a);
+      return toast(/mc_atualizar_endereco_demanda|schema cache/i.test(error.message||'')
+        ?'A edição de endereço ainda não está disponível no banco (migração 20261211_endereco_demanda_manutencao.sql).':error.message,'error');
+    }
+    setEnderecoDemanda(null);
+    toast(Number(data)>1?'Endereço salvo nas '+data+' partes desta entrega.':'Endereço da demanda salvo.','success');
+    carregar();
+  }
   async function liberarParaRota(){
     const d=demandaAberta;if(!d)return;
     if(!dataLiberacao)return toast('Informe a data prevista.','error');
@@ -4604,7 +4634,8 @@ function PaginaPendencias({ profile, visao, ehPreview, onChanged }) {
                     h('div',{style:{display:'flex',justifyContent:'space-between',gap:10,flexWrap:'wrap'}},
                       h('div',null,h('div',{style:{fontSize:16,fontWeight:700}},nome),
                         h('div',{className:'page-sub'},d.created_at?'Criada em '+fmtData(d.created_at):''),
-                        d.status==='pendente'&&d.ultima_intercorrencia_motorista&&h('span',{className:'badge badge-yellow'},'Reprogramar · Intercorrência do motorista')),
+                        d.status==='pendente'&&d.ultima_intercorrencia_motorista&&h('span',{className:'badge badge-yellow'},'Reprogramar · Intercorrência do motorista'),
+                        demandaSemEndereco(d)&&h('span',{className:'badge badge-red',style:{marginLeft:d.status==='pendente'&&d.ultima_intercorrencia_motorista?6:0}},'Endereço não informado')),
                       h('span',{className:'badge '+(d.status==='concluida'?'badge-green':d.status==='roteirizada'?'badge-blue':d.status==='ag_rota'||d.status==='programada'?'badge-yellow':'badge-gray')},labelStatusOp(d.status))),
                     grupoDaDemanda(d).length>1&&h('div',{style:{marginTop:8,fontSize:12}},
                       h('span',{className:'badge badge-blue'},'Entrega parcial '+(d.parte_numero||1)+' de '+grupoDaDemanda(d).length),
@@ -4619,6 +4650,7 @@ function PaginaPendencias({ profile, visao, ehPreview, onChanged }) {
                       d.data_prevista&&linhaInfo('Data prevista',fmtData(d.data_prevista))),
                     h('div',{style:{display:'flex',gap:8,flexWrap:'wrap',marginTop:12}},
                       d.status==='pendente'&&subManut!=='manutencao'&&h('button',{className:'btn btn-primary btn-sm',onClick:e=>{e.stopPropagation();abrirDemandaFila(d);}},'Programar / Liberar para rota'),
+                      d.status!=='concluida'&&!ehPreview&&h('button',{className:'btn btn-secondary btn-sm',onClick:e=>{e.stopPropagation();abrirEnderecoDemanda(d);}},demandaSemEndereco(d)?'Informar endereço':'Editar endereço'),
                       subManut!=='manutencao'&&['pendente','ag_rota'].includes(d.status)&&h('button',{className:'btn btn-secondary btn-sm',onClick:e=>{e.stopPropagation();abrirDesmembramento(d,'desmembrar');}},'Desmembrar entrega'),
                       subManut!=='manutencao'&&grupoDaDemanda(d).length>1&&h('button',{className:'btn btn-secondary btn-sm',onClick:e=>{e.stopPropagation();abrirDesmembramento(d,'situacao');}},'Itens e situação'),
                       subManut==='manutencao'&&d.status==='pendente'&&h('button',{className:'btn btn-primary btn-sm',onClick:e=>{e.stopPropagation();programarManutencao(d);}},'Programar no Alvo'),
@@ -4630,6 +4662,25 @@ function PaginaPendencias({ profile, visao, ehPreview, onChanged }) {
                         h('button',{className:'btn btn-success btn-sm',onClick:e=>{e.stopPropagation();concluirDemanda(d);}},subManut==='manutencao'?'Concluir manutenção':subManut==='troca'?'Concluir troca':subManut==='retirada'?'Concluir retirada':'Concluir entrega')));
                 }))
     ),
+
+    enderecoDemanda && h(Modal, {
+      titulo: 'Endereço da demanda',
+      sub: nomeDemandaProg(enderecoDemanda.d),
+      onClose: () => { if (!enderecoDemanda.salvando) setEnderecoDemanda(null); },
+      acoes: [
+        h('button', { key: 'c', className: 'btn btn-secondary', disabled: enderecoDemanda.salvando, onClick: () => setEnderecoDemanda(null) }, 'Cancelar'),
+        h('button', { key: 'ok', className: 'btn btn-primary', disabled: enderecoDemanda.salvando, onClick: salvarEnderecoDemanda }, enderecoDemanda.salvando ? 'Salvando…' : 'Salvar endereço')
+      ]
+    },
+      h('div', { className: 'form-grid' },
+        h('div', { style: { gridColumn: '1 / -1' } },
+          h(Campo, { label: 'Rua / logradouro', obrigatorio: true }, h(Input, { value: enderecoDemanda.rua, autoFocus: true, onChange: e => setEnderecoDemanda(a => ({ ...a, rua: e.target.value })) }))),
+        h(Campo, { label: 'Número' }, h(Input, { value: enderecoDemanda.numero, placeholder: 'S/N', onChange: e => setEnderecoDemanda(a => ({ ...a, numero: e.target.value })) })),
+        h(Campo, { label: 'Bairro' }, h(Input, { value: enderecoDemanda.bairro, onChange: e => setEnderecoDemanda(a => ({ ...a, bairro: e.target.value })) })),
+        h(Campo, { label: 'Cidade', obrigatorio: true }, h(Input, { value: enderecoDemanda.cidade, onChange: e => setEnderecoDemanda(a => ({ ...a, cidade: e.target.value })) })),
+        h(Campo, { label: 'UF', obrigatorio: true }, h(Input, { value: enderecoDemanda.estado, maxLength: 2, placeholder: 'SP', onChange: e => setEnderecoDemanda(a => ({ ...a, estado: e.target.value.replace(/[^A-Za-z]/g, '').toUpperCase() })) })),
+        h(Campo, { label: 'CEP' }, h(Input, { value: enderecoDemanda.cep, inputMode: 'numeric', placeholder: '00000-000', onChange: e => setEnderecoDemanda(a => ({ ...a, cep: mascaraCep(e.target.value) })) }))),
+      h('div', { className: 'page-sub', style: { marginTop: 10 } }, 'O endereço vale para esta demanda (e para as outras partes da mesma entrega ainda não concluídas). O cadastro do cliente não é alterado.')),
 
     decidindo && decidindo.anCredito && h(ModalAnaliseCredito, {
       aprovacao: decidindo.anCredito,
