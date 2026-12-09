@@ -9482,7 +9482,12 @@ function PaginaEntregasEquipamentos({profile}) {
       let nome=String(texto||'').trim(),quantidade=1;
       // "Forno a Gás x2 (5 esteiras)" / "Freezer Vertical x3"
       const meio=nome.match(/\s+x(\d+)(?=\s*(?:\(|$))/i);
-      if(meio){
+      // "Armário Completo (Qtd. 3)" — formato das trocas e retiradas.
+      const qtd=nome.match(/\s*\(\s*Qtd\.?\s*(\d+)\s*\)/i);
+      if(qtd){
+        quantidade=Number(qtd[1]);
+        nome=nome.slice(0,qtd.index)+nome.slice(qtd.index+qtd[0].length);
+      }else if(meio){
         quantidade=Number(meio[1]);
         nome=nome.slice(0,meio.index)+nome.slice(meio.index+meio[0].length);
       }else{
