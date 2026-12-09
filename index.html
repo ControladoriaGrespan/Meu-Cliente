@@ -5808,7 +5808,8 @@ async function vendedoresVisiveis(profile) {
   if (profile.papel === 'adm_vendas') {
     const {data:carteira}=await sb.from('adm_vendas_supervisores').select('supervisor_id').eq('adm_vendas_id',profile.id);
     const supIds=(carteira||[]).map(x=>x.supervisor_id);
-    if(!supIds.length)return [];
+    // Sem Supervisor vinculado: enxerga tudo (mesma regra do banco em pode_ver_cliente_modular).
+    if(!supIds.length)return null;
     const {data}=await sb.from('usuarios').select('id').eq('papel','vendedor').in('supervisor_id',supIds).eq('ativo',true);
     return (data||[]).map(x=>x.id);
   }
@@ -7315,7 +7316,11 @@ function DashboardComercialV38({profile,visao,modulo}) {
       if(supIds.length){
         const {data:ss}=await sb.from('usuarios').select('id,nome').in('id',supIds).eq('ativo',true).order('nome');
         setSupervisores(ss||[]);
-      } else setSupervisores([]);
+      } else {
+        // Sem Supervisor vinculado: enxerga toda a estrutura comercial.
+        const {data:ss}=await sb.from('usuarios').select('id,nome').eq('papel','supervisor').eq('ativo',true).order('nome');
+        setSupervisores(ss||[]); supIds=(ss||[]).map(x=>x.id);
+      }
     } else if(['gestao_adm_vendas','diretoria','admin'].includes(visao)){
       const {data:ss}=await sb.from('usuarios').select('id,nome').eq('papel','supervisor').eq('ativo',true).order('nome');
       setSupervisores(ss||[]); supIds=(ss||[]).map(x=>x.id);
@@ -7423,7 +7428,7 @@ function DashboardComercialV38({profile,visao,modulo}) {
         h('div',{className:'page-title'},modulo==='administracao_vendas'?'Dashboard — Administração de Vendas':'Dashboard de Vendas'),
         h('div',{className:'page-sub'},
           visao==='vendedor'?'Sua carteira e seus indicadores':
-          visao==='adm_vendas'?'Carteira vinculada aos seus Supervisores':
+          visao==='adm_vendas'?'Carteira vinculada aos seus Supervisores (sem vínculo: todas as carteiras)':
           visao==='gestao_adm_vendas'?'Visão consolidada de todas as carteiras':
           'Desempenho da estrutura comercial'))),
     visao!=='vendedor' && h('div',{className:'card',style:{marginBottom:18,padding:16}},
@@ -7564,8 +7569,7 @@ function PaginaDashboard({ profile, visao, ehPreview, modulo }) {
         if(visao==='adm_vendas'){
           const {data:cart}=await sb.from('adm_vendas_supervisores').select('supervisor_id').eq('adm_vendas_id',profile.id);
           const sid=(cart||[]).map(x=>x.supervisor_id);
-          if(!sid.length){setSupervisoresDash([]);return;}
-          qs=qs.in('id',sid);
+          if(sid.length)qs=qs.in('id',sid); // sem vínculo: todos os Supervisores
         }
         const {data:sups}=await qs;
         const supRows=[];
