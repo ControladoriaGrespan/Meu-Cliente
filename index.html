@@ -3285,7 +3285,20 @@ function PaginaFichas({ profile, ehPreview, onChanged }) {
   const [ajustando,setAjustando]=useState(null);
   const [corrigindo,setCorrigindo]=useState(false);
   const [erroFichas,setErroFichas]=useState('');
+  const [etapaParada,setEtapaParada]=useState('');
+  const [criadaDe,setCriadaDe]=useState('');
+  const [criadaAte,setCriadaAte]=useState('');
   const leituraAdmVendas=['adm_vendas','gestao_adm_vendas'].includes(profile.papel);
+  const ETAPAS_FILTRO=[['supervisor','Superv.'],['coordenador','Coord.'],['financeiro','Financ.'],['diretoria','Diretoria']];
+  // "Parada" na etapa = aguardando a decisão daquela etapa (ficha cancelada não conta).
+  function paradaEm(f,etapa){
+    return !f.cancelada_em&&(f.ficha_aprovacoes||[]).some(a=>a.etapa===etapa&&a.status==='pendente');
+  }
+  function diaLocal(v){
+    const d=new Date(v);
+    if(isNaN(d)) return '';
+    return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');
+  }
 
   useEffect(() => { carregar(); }, [profile.id]);
   async function carregar() {
@@ -3310,12 +3323,21 @@ function PaginaFichas({ profile, ehPreview, onChanged }) {
     setFichas(resultado.data);
   }
 
-  const filtradas = useMemo(() => {
+  // Busca + período de criação (sem o filtro de etapa, para contar quantas estão paradas em cada uma).
+  const noPeriodo = useMemo(() => {
     if (!fichas) return [];
-    if (!busca.trim()) return fichas;
-    return fichas.filter(f => casaBuscaCampos(busca, [f.razao_social, f.nome_fantasia, f.cnpj_cpf, f.codigo,
+    let lista = fichas;
+    if (busca.trim()) lista = lista.filter(f => casaBuscaCampos(busca, [f.razao_social, f.nome_fantasia, f.cnpj_cpf, f.codigo,
       f.cidade, f.usuarios && f.usuarios.nome]));
-  }, [fichas, busca]);
+    if (criadaDe || criadaAte) lista = lista.filter(f => {
+      const dia = diaLocal(f.created_at);
+      return !!dia && (!criadaDe || dia >= criadaDe) && (!criadaAte || dia <= criadaAte);
+    });
+    return lista;
+  }, [fichas, busca, criadaDe, criadaAte]);
+  const filtradas = useMemo(() => etapaParada ? noPeriodo.filter(f => paradaEm(f, etapaParada)) : noPeriodo,
+    [noPeriodo, etapaParada]);
+  const filtroAtivo = !!(etapaParada || criadaDe || criadaAte);
 
   const totalFat = filtradas.reduce((s, f) => s + Number(f.faturamento_previsto || 0), 0);
 
@@ -3361,14 +3383,38 @@ function PaginaFichas({ profile, ehPreview, onChanged }) {
         h('div', { className: 'page-sub' }, filtradas.length + ' ficha(s) · Faturamento previsto ' + fmtMoeda(totalFat) + '/mês')),
       h('input', { className: 'form-input', style: { maxWidth: 260 }, placeholder: 'Buscar cliente, nome fantasia, CNPJ, vendedor...', value: busca, onChange: e => setBusca(e.target.value) })),
 
+    h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center', marginBottom: 12, fontSize: 12 } },
+      h('span', { style: { color: 'var(--text-muted)' } }, 'Parada em:'),
+      ETAPAS_FILTRO.map(([etapa, rotulo]) => h('button', { key: etapa, type: 'button',
+        className: 'btn btn-sm ' + (etapaParada === etapa ? 'btn-primary' : 'btn-secondary'),
+        title: 'Mostrar só as fichas aguardando decisão nesta etapa',
+        onClick: () => setEtapaParada(etapaParada === etapa ? '' : etapa) },
+        rotulo + ' (' + noPeriodo.filter(f => paradaEm(f, etapa)).length + ')')),
+      h('span', { style: { color: 'var(--text-muted)', marginLeft: 12 } }, 'Criadas de'),
+      h('input', { type: 'date', className: 'form-input', style: { maxWidth: 150 }, 'aria-label': 'Criadas a partir de',
+        value: criadaDe, max: criadaAte || undefined, onChange: e => setCriadaDe(e.target.value) }),
+      h('span', { style: { color: 'var(--text-muted)' } }, 'até'),
+      h('input', { type: 'date', className: 'form-input', style: { maxWidth: 150 }, 'aria-label': 'Criadas até',
+        value: criadaAte, min: criadaDe || undefined, onChange: e => setCriadaAte(e.target.value) }),
+      filtroAtivo && h('button', { type: 'button', className: 'btn btn-secondary btn-sm',
+        onClick: () => { setEtapaParada(''); setCriadaDe(''); setCriadaAte(''); } }, 'Limpar filtros')),
+
     filtradas.length === 0
-      ? h('div', { className: 'card' }, h(Empty, { icon: '\u2261', texto: 'Nenhuma ficha visível para você.' }))
+      ? h('div', { className: 'card' }, h(Empty, { icon: '\u2261',
+          texto: (filtroAtivo || busca.trim()) && fichas.length ? 'Nenhuma ficha encontrada com esses filtros.' : 'Nenhuma ficha visível para você.' }))
       : h('div', { className: 'card', style: { padding: 0 } },
           h('div', { className: 'table-wrap' },
             h('table', null,
               h('thead', null, h('tr', null,
-                ['Cliente','CNPJ','Vendedor','Cidade','Preço Kg','Pães/dia','Fat. Previsto/mês','Criação','Superv.','Coord.','Financ.','Diretoria']
-                  .map(c => h('th', { key: c }, c)))),
+                ['Cliente','CNPJ','Vendedor','Cidade','Preço Kg','Pães/dia','Fat. Previsto/mês','Criação']
+                  .map(c => h('th', { key: c }, c)),
+                ETAPAS_FILTRO.map(([etapa, rotulo]) => h('th', { key: etapa, role: 'button', tabIndex: 0,
+                  title: etapaParada === etapa ? 'Clique para tirar o filtro' : 'Clique para ver só as fichas paradas nesta etapa',
+                  style: { cursor: 'pointer', whiteSpace: 'nowrap', color: etapaParada === etapa ? 'var(--primary)' : undefined,
+                    textDecoration: etapaParada === etapa ? 'underline' : undefined },
+                  onClick: () => setEtapaParada(etapaParada === etapa ? '' : etapa),
+                  onKeyDown: e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setEtapaParada(etapaParada === etapa ? '' : etapa); } } },
+                  rotulo + (etapaParada === etapa ? ' \u25BE' : ''))))),
               h('tbody', null,
                 filtradas.map(f => h('tr', { key: f.id, style: { cursor: 'pointer' }, onClick: () => setDetalhe(f) },
                   h('td', { className: 'strong' }, f.razao_social,
