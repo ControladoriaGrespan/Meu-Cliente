@@ -3354,8 +3354,8 @@ function ComparativoAtualizacao({ ficha }) {
 function PaginaAtualizacaoCliente({ profile, onSaved, fichaAjuste, onCancel }) {
   const toast = useToast();
   const [busca, setBusca] = useState('');
-  const [resultados, setResultados] = useState(null);
-  const [buscando, setBuscando] = useState(false);
+  const [carteira, setCarteira] = useState(null); // clientes ativos visíveis para o usuário (null = carregando)
+  const [erroCarteira, setErroCarteira] = useState('');
   const [cliente, setCliente] = useState(null);
   const [hist, setHist] = useState(null);
   const [erroHist, setErroHist] = useState('');
@@ -3365,20 +3365,31 @@ function PaginaAtualizacaoCliente({ profile, onSaved, fichaAjuste, onCancel }) {
   const set = (campo, valor) => setF(prev => ({ ...prev, [campo]: valor }));
   const clienteId = fichaAjuste ? fichaAjuste.ficha.cliente_id : (cliente && cliente.id);
 
-  async function buscar(e) {
-    if (e) e.preventDefault();
-    const termo = busca.replace(/[,()%*\\]/g, ' ').trim();
-    if (termo.length < 2) return toast('Digite ao menos 2 caracteres para buscar.', 'error');
-    setBuscando(true);
-    const padrao = '%' + termo.replace(/\s+/g, '%') + '%';
-    const r = await sb.from('clientes').select('id,codigo_totvs,razao_social,nome_fantasia,cnpj_cpf,cidade,estado')
-      .or('ativo.is.null,ativo.eq.true')
-      .or(['razao_social', 'nome_fantasia', 'codigo_totvs', 'cnpj_cpf'].map(c => c + '.ilike.' + padrao).join(','))
-      .order('razao_social').limit(30);
-    setBuscando(false);
-    if (r.error) return toast('Não foi possível buscar clientes: ' + r.error.message, 'error');
-    setResultados(r.data || []);
-  }
+  // A carteira é carregada uma vez e a busca acontece enquanto o usuário digita: basta parte do
+  // nome, em qualquer ordem, sem acento e sem diferenciar maiúsculas (mesma busca das outras telas).
+  useEffect(() => {
+    if (fichaAjuste) return;
+    let ativo = true;
+    (async () => {
+      const lista = [];
+      for (let inicio = 0; inicio < 20000; inicio += 1000) {
+        const r = await sb.from('clientes').select('id,codigo_totvs,razao_social,nome_fantasia,cnpj_cpf,cidade,estado')
+          .or('ativo.is.null,ativo.eq.true').order('razao_social').order('id').range(inicio, inicio + 999);
+        if (!ativo) return;
+        if (r.error) { setErroCarteira(r.error.message); setCarteira([]); return; }
+        lista.push(...(r.data || []));
+        if ((r.data || []).length < 1000) break;
+      }
+      setCarteira(lista);
+    })();
+    return () => { ativo = false; };
+  }, [profile.id]);
+  const LIMITE_BUSCA_CLIENTE = 30;
+  const encontrados = useMemo(() => {
+    if (!carteira || busca.trim().length < 2) return null;
+    return carteira.filter(c => casaBuscaCampos(busca, [c.razao_social, c.nome_fantasia, c.codigo_totvs, c.cnpj_cpf, c.cidade]));
+  }, [carteira, busca]);
+  const resultados = encontrados ? encontrados.slice(0, LIMITE_BUSCA_CLIENTE) : null;
 
   useEffect(() => {
     if (!clienteId) { setHist(null); setErroHist(''); return; }
@@ -3463,7 +3474,7 @@ function PaginaAtualizacaoCliente({ profile, onSaved, fichaAjuste, onCancel }) {
     }
     toast('Atualização enviada para aprovação!', 'success');
     setDestinatarios(varios);
-    setCliente(null); setResultados(null); setBusca(''); setF(FORM_ATUALIZACAO_VAZIO);
+    setCliente(null); setBusca(''); setF(FORM_ATUALIZACAO_VAZIO);
     if (!varios.length) onSaved();
   }
 
@@ -3492,10 +3503,13 @@ function PaginaAtualizacaoCliente({ profile, onSaved, fichaAjuste, onCancel }) {
 
     !clienteId && h('div', { className: 'card' },
       h('div', { className: 'section-title' }, 'Selecione o cliente'),
-      h('form', { onSubmit: buscar, style: { display: 'flex', gap: 8, flexWrap: 'wrap' } },
-        h('input', { className: 'form-input', style: { flex: '1 1 260px' }, placeholder: 'Razão social, nome fantasia, código TOTVS ou CNPJ', 'aria-label': 'Buscar cliente',
-          value: busca, onChange: e => setBusca(e.target.value) }),
-        h('button', { type: 'submit', className: 'btn btn-primary', disabled: buscando }, buscando ? 'Buscando...' : 'Buscar')),
+      h('input', { className: 'form-input', placeholder: 'Digite parte do nome, fantasia, cidade, código TOTVS ou CNPJ', 'aria-label': 'Buscar cliente',
+        autoFocus: true, value: busca, onChange: e => setBusca(e.target.value) }),
+      h('div', { className: 'page-sub', style: { marginTop: 6 } },
+        erroCarteira ? h('span', { style: { color: 'var(--danger)' } }, 'Não foi possível carregar os clientes: ' + erroCarteira)
+        : carteira === null ? 'Carregando sua carteira de clientes...'
+        : busca.trim().length < 2 ? fmtNum(carteira.length) + ' cliente(s) ativo(s) na sua carteira. Digite ao menos 2 letras; não precisa ser o nome completo nem ter acento.'
+        : encontrados.length + ' cliente(s) encontrado(s).'),
       resultados && (resultados.length === 0
         ? h('div', { className: 'page-sub', style: { marginTop: 12 } }, 'Nenhum cliente ativo da sua carteira corresponde à busca.')
         : h('div', { className: 'table-wrap', style: { marginTop: 12 } }, h('table', null,
@@ -3506,7 +3520,7 @@ function PaginaAtualizacaoCliente({ profile, onSaved, fichaAjuste, onCancel }) {
               h('td', { className: 'mono' }, c.cnpj_cpf || '—'),
               h('td', null, (c.cidade || '—') + (c.estado ? '/' + c.estado : '')),
               h('td', null, h('button', { type: 'button', className: 'btn btn-secondary btn-sm', onClick: () => setCliente(c) }, 'Selecionar')))))))),
-      resultados && resultados.length === 30 && h('div', { className: 'page-sub', style: { marginTop: 8 } }, 'Mostrando os 30 primeiros. Refine a busca se o cliente não estiver na lista.')),
+      encontrados && encontrados.length > LIMITE_BUSCA_CLIENTE && h('div', { className: 'page-sub', style: { marginTop: 8 } }, 'Mostrando os ' + LIMITE_BUSCA_CLIENTE + ' primeiros de ' + encontrados.length + '. Digite mais um pedaço do nome ou a cidade para afunilar.')),
 
     clienteId && dadosCliente && h('div', { className: 'card', style: { display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: 12 } },
       h('div', null,
