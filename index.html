@@ -663,7 +663,9 @@ function menuForModulo(modulo, papel, papelReal=papel) {
       {id:'atualizacao_cliente',label:'Atualização de Cliente',icon:'↻'},
       {id:'clientes',label:'Clientes',icon:'☺'},{id:'solicitacoes',label:'Solicitações',icon:'⚒'},
       {id:'pendencias',label:'Pendências',icon:'⚑'},{id:'fichas',label:'Fichas',icon:'≡'},
-      {id:'visitas_tecnicas_vendas',label:'Visitas Técnicas',icon:'▦'}];
+      {id:'visitas_tecnicas_vendas',label:'Visitas Técnicas',icon:'▦'},
+      // Ação Promocional: por enquanto só o Administrador.
+      ...(papel==='admin'&&papelReal==='admin'?[{id:'acoes_promocionais',label:'Ação Promocional',icon:'％'}]:[])];
     return itens.filter(x=>!['emissao','atualizacao_cliente'].includes(x.id)||['vendedor','supervisor','coordenador','admin'].includes(papel))
       // Consulta das visitas técnicas da carteira: só Vendedor, Supervisor e Coordenador (e Administrador).
       .filter(x=>x.id!=='visitas_tecnicas_vendas'||['vendedor','supervisor','coordenador','admin'].includes(papel));
@@ -3609,6 +3611,424 @@ function PaginaAtualizacaoCliente({ profile, onSaved, fichaAjuste, onCancel }) {
 }
 
 // =====================================================================
+// AÇÃO PROMOCIONAL (rebaixo de preço por cliente, produto e período)
+// Vendas solicita, a fila Supervisor > Coordenador > Gestão Adm. de Vendas > Diretoria aprova,
+// o preço vale no Pedido durante o período e a tela mostra a análise do resultado.
+// Por enquanto liberada somente para o Administrador (regra no banco: mc_acao_promocional_liberada).
+// =====================================================================
+const ACP_STATUS = { em_aprovacao: ['Em aprovação', 'badge-yellow'], aprovada: ['Aprovada', 'badge-green'], reprovada: ['Reprovada', 'badge-red'], cancelada: ['Cancelada', 'badge-gray'] };
+const ACP_CONTRAPARTIDAS = [['aumento_volume', 'Aumento do Volume']];
+const ACP_DIAS_MES = 30; // base para converter a média mensal no tamanho do período da ação
+function acpHojeISO() { const d = new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); }
+function acpDiaLocalISO(v) {
+  if (!v) return '';
+  if (typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v)) return v;
+  const d = new Date(v); if (isNaN(d)) return '';
+  return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+}
+function acpDias(inicio, fim) {
+  if (!inicio || !fim) return 0;
+  const n = Math.round((new Date(fim + 'T12:00:00') - new Date(inicio + 'T12:00:00')) / 86400000) + 1;
+  return n > 0 ? n : 0;
+}
+function acpMes(v) { if (!v) return ''; const m = String(v).match(/^(\d{4})-(\d{2})/); return m ? ['jan', 'fev', 'mar', 'abr', 'mai', 'jun', 'jul', 'ago', 'set', 'out', 'nov', 'dez'][Number(m[2]) - 1] + '/' + m[1].slice(2) : ''; }
+function acpQtd(n, unidade) { return n == null || n === '' ? '—' : Number(n).toLocaleString('pt-BR', { maximumFractionDigits: 1 }) + (unidade ? ' ' + unidade : ''); }
+
+// Ações APROVADAS por cliente (usadas pelo Pedido e pelas marcas nas solicitações).
+// As consultas feitas no mesmo instante são agrupadas em uma só chamada; o resultado vale 1 minuto.
+const acpCache = { dados: new Map(), pend: [], timer: null };
+function limparCacheAcoesPromocionais() { acpCache.dados.clear(); }
+function acoesPromocionaisDoCliente(clienteId) {
+  if (!clienteId) return Promise.resolve([]);
+  const guardado = acpCache.dados.get(clienteId);
+  if (guardado && Date.now() - guardado.t < 60000) return guardado.p;
+  const p = new Promise(resolve => { acpCache.pend.push({ id: clienteId, resolve }); });
+  acpCache.dados.set(clienteId, { t: Date.now(), p });
+  if (!acpCache.timer) acpCache.timer = setTimeout(async () => {
+    const lote = acpCache.pend.splice(0); acpCache.timer = null;
+    const ids = [...new Set(lote.map(x => x.id))], porCliente = {};
+    try {
+      for (let i = 0; i < ids.length; i += 500) {
+        const r = await sb.rpc('mc_acoes_promocionais_vigentes', { p_clientes: ids.slice(i, i + 500) });
+        if (r.error) throw r.error;
+        (r.data || []).forEach(a => { (porCliente[a.cliente_id] = porCliente[a.cliente_id] || []).push(a); });
+      }
+    } catch (e) { ids.forEach(id => acpCache.dados.delete(id)); } // falhou: não guarda, tenta de novo na próxima
+    lote.forEach(x => x.resolve(porCliente[x.id] || []));
+  }, 40);
+  return p;
+}
+// Marca para o aprovador: o cliente estava com rebaixo de preço na data desta solicitação.
+function SeloAcaoPromocional({ clienteId, data }) {
+  const [acoes, setAcoes] = useState([]);
+  useEffect(() => {
+    let ativo = true;
+    acoesPromocionaisDoCliente(clienteId).then(l => { if (ativo) setAcoes(l || []); });
+    return () => { ativo = false; };
+  }, [clienteId]);
+  const dia = acpDiaLocalISO(data);
+  const valendo = acoes.filter(a => a.data_inicio <= dia && a.data_fim >= dia);
+  if (!valendo.length) return null;
+  return h('div', { style: { marginTop: 6, padding: '6px 10px', borderRadius: 6, background: '#fff7ed', color: '#9a3412', fontSize: 12 } },
+    h('b', null, '⚑ Cliente com ação promocional (rebaixo de preço) neste período'),
+    valendo.map(a => h('div', { key: a.id }, a.codigo + ' · ' + a.produto_codigo + ' — ' + a.produto_descricao + ' · de ' + fmtMoeda(a.preco_tabela) + ' por ' + fmtMoeda(a.preco_promocional)
+      + ' · ' + fmtData(a.data_inicio) + ' a ' + fmtData(a.data_fim))));
+}
+
+// Números da análise: o que se esperava, o que o cliente compraria no ritmo anterior e o que foi vendido.
+function analiseAcaoPromocional(a) {
+  const dias = acpDias(a.data_inicio, a.data_fim), hoje = acpHojeISO();
+  const ped = a.pedidos || {}, fat = a.faturamento || {};
+  const temBase = a.volume_atual_mes != null && Number(a.volume_meses_base) > 0;
+  const base = temBase ? Number(a.volume_atual_mes) / ACP_DIAS_MES * dias : null;
+  const fase = a.status !== 'aprovada' ? null : hoje < a.data_inicio ? 'A iniciar' : hoje > a.data_fim ? 'Encerrada' : 'Em andamento';
+  const fatCompleto = Number(fat.meses_no_periodo) > 0 && Number(fat.meses_importados) >= Number(fat.meses_no_periodo);
+  const fatExato = fatCompleto && fat.meses_inteiros === true;
+  // Fonte do resultado: faturamento importado quando cobre exatamente o período; senão, pedidos do sistema.
+  const fonte = fatExato ? 'faturamento' : 'pedidos';
+  const realizado = fonte === 'faturamento' ? Number(fat.quantidade || 0) : Number(ped.quantidade || 0);
+  const receita = fonte === 'faturamento' ? Number(fat.valor || 0) : Number(ped.valor || 0);
+  const receitaBase = base != null ? base * Number(a.preco_tabela) : null;
+  const empate = receitaBase != null ? receitaBase / Number(a.preco_promocional) : null;
+  const esperado = a.volume_esperado != null ? Number(a.volume_esperado) : null;
+  let parecer = null;
+  if (fase === 'Encerrada') {
+    if (receitaBase == null || !(receitaBase > 0)) parecer = { texto: 'Sem histórico para comparar', classe: 'badge-gray' };
+    else if (receita > receitaBase) parecer = { texto: 'Benéfica', classe: 'badge-green' };
+    else parecer = { texto: 'Não benéfica', classe: 'badge-red' };
+  }
+  // Ação em andamento: compara com o ritmo anterior só nos dias já decorridos.
+  const decorridos = fase === 'Em andamento' ? acpDias(a.data_inicio, hoje) : dias;
+  return { dias, decorridos, fase, base, receitaBase, empate, esperado, realizado, receita, fonte, fatCompleto, fatExato,
+    atingimento: esperado > 0 ? realizado / esperado : null,
+    variacao: receitaBase != null && fase !== 'A iniciar' && dias > 0 ? receita - receitaBase * decorridos / dias : null, parecer };
+}
+
+function FormAcaoPromocional({ onSalvo, onCancelar }) {
+  const toast = useToast();
+  const [clientes, setClientes] = useState(null);
+  const [produtos, setProdutos] = useState(null);
+  const [erroCarga, setErroCarga] = useState('');
+  const [buscaCli, setBuscaCli] = useState('');
+  const [buscaProd, setBuscaProd] = useState('');
+  const [cliente, setCliente] = useState(null);
+  const [produto, setProduto] = useState(null);
+  const [ctx, setCtx] = useState(null);
+  const [erroCtx, setErroCtx] = useState('');
+  const [f, setF] = useState({ preco: '', inicio: '', fim: '', contrapartida: '', esperado: '', observacoes: '' });
+  const [salvando, setSalvando] = useState(false);
+  const set = (k, v) => setF(prev => ({ ...prev, [k]: v }));
+
+  useEffect(() => {
+    let ativo = true;
+    (async () => {
+      try {
+        const lista = [];
+        for (let i = 0; i < 20000; i += 1000) {
+          const r = await sb.from('clientes').select('id,codigo_totvs,razao_social,nome_fantasia,cnpj_cpf,cidade,estado')
+            .or('ativo.is.null,ativo.eq.true').order('razao_social').order('id').range(i, i + 999);
+          if (r.error) throw r.error;
+          lista.push(...(r.data || []));
+          if ((r.data || []).length < 1000) break;
+        }
+        const rp = await sb.from('produtos').select('id,codigo,descricao,unidade').eq('ativo', true).order('codigo').limit(5000);
+        if (rp.error) throw rp.error;
+        if (ativo) { setClientes(lista); setProdutos(rp.data || []); }
+      } catch (e) { if (ativo) { setErroCarga(e.message || String(e)); setClientes([]); setProdutos([]); } }
+    })();
+    return () => { ativo = false; };
+  }, []);
+
+  useEffect(() => {
+    setCtx(null); setErroCtx('');
+    if (!cliente || !produto) return;
+    let ativo = true;
+    sb.rpc('mc_acao_promocional_contexto', { p_cliente: cliente.id, p_produto: produto.id }).then(r => {
+      if (!ativo) return;
+      if (r.error) return setErroCtx(/mc_acao_promocional_contexto|schema cache/i.test(r.error.message || '')
+        ? 'A Ação Promocional ainda não está disponível no banco (migração 20261214_acoes_promocionais.sql).' : r.error.message);
+      setCtx(r.data || {});
+    });
+    return () => { ativo = false; };
+  }, [cliente && cliente.id, produto && produto.id]);
+
+  const achadosCli = useMemo(() => !clientes || buscaCli.trim().length < 2 ? null
+    : clientes.filter(c => casaBuscaCampos(buscaCli, [c.razao_social, c.nome_fantasia, c.codigo_totvs, c.cnpj_cpf, c.cidade])), [clientes, buscaCli]);
+  const achadosProd = useMemo(() => !produtos || buscaProd.trim().length < 2 ? null
+    : produtos.filter(p => casaBuscaCampos(buscaProd, [p.codigo, p.descricao])), [produtos, buscaProd]);
+
+  const precoTabela = ctx && ctx.preco_tabela != null ? Number(ctx.preco_tabela) : null;
+  const preco = moedaParaNumero(f.preco) || 0;
+  const dias = acpDias(f.inicio, f.fim);
+  const unidade = (ctx && ctx.unidade) || (produto && produto.unidade) || '';
+  const precoOk = precoTabela != null && preco > 0 && preco < precoTabela;
+  const periodoOk = dias > 0 && f.fim >= acpHojeISO();
+  const mostraContrapartida = precoOk && periodoOk;
+  const temBase = ctx && ctx.volume_atual_mes != null && Number(ctx.volume_meses_base) > 0;
+  const baseMes = temBase ? Number(ctx.volume_atual_mes) : null;
+  const basePeriodo = temBase ? baseMes / ACP_DIAS_MES * dias : null;
+  const esperado = Number(String(f.esperado).replace(',', '.')) || 0;
+  const empate = basePeriodo != null && preco > 0 ? basePeriodo * precoTabela / preco : null;
+  const emAberto = (ctx && ctx.acoes) || [];
+
+  async function salvar() {
+    if (!cliente) return toast('Selecione o cliente.', 'error');
+    if (!produto) return toast('Selecione o produto.', 'error');
+    if (precoTabela == null) return toast('O produto não tem preço na tabela do cliente.', 'error');
+    if (!(preco > 0)) return toast('Informe o preço promocional.', 'error');
+    if (preco >= precoTabela) return toast('O preço promocional deve ser menor que o preço de tabela.', 'error');
+    if (!f.inicio || !f.fim) return toast('Informe o início e o fim da ação.', 'error');
+    if (!(dias > 0)) return toast('A data final não pode ser anterior à inicial.', 'error');
+    if (f.fim < acpHojeISO()) return toast('O período da ação já terminou.', 'error');
+    if (!f.contrapartida) return toast('Selecione a contrapartida.', 'error');
+    if (f.contrapartida === 'aumento_volume' && !(esperado > 0)) return toast('Informe o volume esperado de vendas no período.', 'error');
+    setSalvando(true);
+    const r = await sb.rpc('mc_criar_acao_promocional', { p_dados: { cliente_id: cliente.id, produto_id: produto.id, preco_promocional: preco,
+      data_inicio: f.inicio, data_fim: f.fim, contrapartida: f.contrapartida, volume_esperado: esperado, observacoes: f.observacoes.trim() || null } });
+    setSalvando(false);
+    if (r.error) return toast(/mc_criar_acao_promocional|schema cache/i.test(r.error.message || '')
+      ? 'A Ação Promocional ainda não está disponível no banco (migração 20261214_acoes_promocionais.sql).' : r.error.message, 'error');
+    toast('Ação ' + ((r.data && r.data.codigo) || '') + ' enviada para aprovação' + (r.data && r.data.proxima_etapa ? ' · ' + (ROLE_LABELS[r.data.proxima_etapa] || r.data.proxima_etapa) : '') + '.', 'success');
+    onSalvo();
+  }
+
+  const escolhido = (rotulo, texto, sub, trocar) => h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap',
+      padding: '10px 12px', background: 'var(--accent-subtle)', borderRadius: 'var(--radius-sm)' } },
+    h('div', null, h('div', { style: { fontSize: 11, color: 'var(--text-muted)' } }, rotulo), h('div', { style: { fontWeight: 600 } }, texto), sub && h('div', { style: { fontSize: 12, color: 'var(--text-muted)' } }, sub)),
+    h('button', { type: 'button', className: 'btn btn-secondary btn-sm', disabled: salvando, onClick: trocar }, 'Trocar'));
+  const listaBusca = (achados, render, onPick, vazio) => achados && (achados.length === 0
+    ? h('div', { className: 'page-sub', style: { marginTop: 6 } }, vazio)
+    : h('div', { style: { marginTop: 6, border: '1px solid var(--border)', borderRadius: 'var(--radius-sm)', maxHeight: 260, overflowY: 'auto' } },
+        achados.slice(0, 25).map(x => h('div', { key: x.id, role: 'button', tabIndex: 0, style: { padding: '8px 12px', cursor: 'pointer', borderBottom: '1px solid var(--border)', fontSize: 13 },
+          onClick: () => onPick(x), onKeyDown: e => { if (e.key === 'Enter') onPick(x); } }, render(x))),
+        achados.length > 25 && h('div', { className: 'page-sub', style: { padding: '6px 12px' } }, 'Mostrando 25 de ' + achados.length + '. Digite mais para afunilar.')));
+
+  return h('div', { className: 'card' },
+    h('div', { className: 'section-title' }, 'Nova ação promocional'),
+    erroCarga && h('div', { className: 'page-sub', style: { color: 'var(--danger)' } }, 'Não foi possível carregar clientes e produtos: ' + erroCarga),
+    h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(300px, 1fr))', gap: 16 } },
+      h('div', null,
+        cliente ? escolhido('Cliente', identificacaoCliente(cliente), [cliente.nome_fantasia && cliente.nome_fantasia !== cliente.razao_social ? 'Fantasia: ' + cliente.nome_fantasia : null,
+            (cliente.cidade || '') + (cliente.estado ? '/' + cliente.estado : '')].filter(Boolean).join(' · '), () => { setCliente(null); setBuscaCli(''); })
+        : h(Campo, { label: 'Cliente', obrigatorio: true },
+            h('input', { className: 'form-input', 'aria-label': 'Buscar cliente', placeholder: clientes === null ? 'Carregando clientes...' : 'Parte do nome, fantasia, cidade, código ou CNPJ',
+              disabled: clientes === null, value: buscaCli, onChange: e => setBuscaCli(e.target.value) }),
+            listaBusca(achadosCli, c => h(React.Fragment, null, h('b', null, identificacaoCliente(c)),
+              h('span', { style: { color: 'var(--text-muted)' } }, '  ' + [c.nome_fantasia && c.nome_fantasia !== c.razao_social ? c.nome_fantasia : null, c.cidade].filter(Boolean).join(' · '))),
+              c => setCliente(c), 'Nenhum cliente ativo corresponde à busca.'))),
+      h('div', null,
+        produto ? escolhido('Produto', produto.codigo + ' — ' + produto.descricao, produto.unidade ? 'Unidade: ' + produto.unidade : '', () => { setProduto(null); setBuscaProd(''); })
+        : h(Campo, { label: 'Produto', obrigatorio: true },
+            h('input', { className: 'form-input', 'aria-label': 'Buscar produto', placeholder: produtos === null ? 'Carregando produtos...' : 'Parte do nome ou código do produto',
+              disabled: produtos === null, value: buscaProd, onChange: e => setBuscaProd(e.target.value) }),
+            listaBusca(achadosProd, p => h(React.Fragment, null, h('b', null, p.codigo), ' — ' + p.descricao + (p.unidade ? ' (' + p.unidade + ')' : '')),
+              p => setProduto(p), 'Nenhum produto ativo corresponde à busca.')))),
+
+    cliente && produto && h('div', { style: { marginTop: 16 } },
+      erroCtx ? h('div', { className: 'page-sub', style: { color: 'var(--danger)' } }, erroCtx)
+      : ctx === null ? h('div', { className: 'page-sub' }, 'Consultando o preço de tabela e o volume do cliente...')
+      : h(React.Fragment, null,
+          h('div', { style: { padding: '10px 14px', background: 'var(--accent-subtle)', borderRadius: 'var(--radius-sm)', fontSize: 13 } },
+            precoTabela != null
+              ? h(React.Fragment, null, 'Preço que o cliente paga hoje: ', h('strong', { style: { fontFamily: "'JetBrains Mono', monospace" } }, fmtMoeda(precoTabela)),
+                  h('span', { style: { color: 'var(--text-muted)' } }, (unidade ? ' / ' + unidade : '') + ' · tabela de preço ' + (ctx.tabela_preco || '—')))
+              : h('span', { style: { color: 'var(--danger)', fontWeight: 600 } }, ctx.tabela_preco
+                  ? 'Este produto não tem preço na tabela ' + ctx.tabela_preco + ' do cliente. Ajuste a tabela antes de solicitar a ação.'
+                  : 'Este cliente não tem tabela de preço vinculada. Vincule a tabela antes de solicitar a ação.')),
+          emAberto.length > 0 && h('div', { className: 'page-sub', style: { marginTop: 8, color: '#9a3412' } },
+            'Já existe ação para este cliente e produto: ' + emAberto.map(x => x.codigo + ' (' + (ACP_STATUS[x.status] || [x.status])[0] + ', ' + fmtData(x.data_inicio) + ' a ' + fmtData(x.data_fim) + ')').join('; ')
+            + '. O novo período não pode se sobrepor.'),
+          precoTabela != null && h('div', { className: 'form-grid', style: { marginTop: 14 } },
+            h(Campo, { label: 'Preço promocional (R$' + (unidade ? ' / ' + unidade : '') + ')', obrigatorio: true },
+              h(Input, { value: f.preco, inputMode: 'numeric', placeholder: '0,00', 'aria-label': 'Preço promocional', onChange: e => set('preco', mascaraMoeda(e.target.value)) }),
+              preco > 0 && h('div', { style: { fontSize: 12, marginTop: 4, color: precoOk ? 'var(--text-muted)' : 'var(--danger)' } },
+                precoOk ? 'Rebaixo de ' + fmtMoeda(precoTabela - preco) + ' (' + ((1 - preco / precoTabela) * 100).toLocaleString('pt-BR', { maximumFractionDigits: 1 }) + '%)'
+                  : 'O preço promocional deve ser menor que o de tabela.')),
+            h(Campo, { label: 'Início', obrigatorio: true }, h(Input, { type: 'date', 'aria-label': 'Início', value: f.inicio, onChange: e => set('inicio', e.target.value) })),
+            h(Campo, { label: 'Fim', obrigatorio: true },
+              h(Input, { type: 'date', 'aria-label': 'Fim', value: f.fim, min: f.inicio || undefined, onChange: e => set('fim', e.target.value) }),
+              f.inicio && f.fim && h('div', { style: { fontSize: 12, marginTop: 4, color: periodoOk ? 'var(--text-muted)' : 'var(--danger)' } },
+                !(dias > 0) ? 'A data final não pode ser anterior à inicial.' : f.fim < acpHojeISO() ? 'O período já terminou.' : dias + ' dia(s) de ação'))),
+
+          mostraContrapartida && h('div', { style: { marginTop: 18 } },
+            h('div', { className: 'section-title' }, 'Contrapartida'),
+            h('div', { className: 'form-grid' },
+              h(Campo, { label: 'O que o cliente entrega em troca', obrigatorio: true },
+                h('select', { className: 'form-select', 'aria-label': 'Contrapartida', value: f.contrapartida, onChange: e => set('contrapartida', e.target.value) },
+                  h('option', { value: '' }, 'Selecione...'), ACP_CONTRAPARTIDAS.map(([v, l]) => h('option', { key: v, value: v }, l)))),
+              f.contrapartida === 'aumento_volume' && h(Campo, { label: 'Volume esperado no período' + (unidade ? ' (' + unidade + ')' : ''), obrigatorio: true },
+                h(Input, { type: 'number', min: 0, step: 'any', 'aria-label': 'Volume esperado', value: f.esperado, onChange: e => set('esperado', e.target.value) }),
+                esperado > 0 && basePeriodo > 0 && h('div', { style: { fontSize: 12, marginTop: 4, color: 'var(--text-muted)' } },
+                  (esperado >= basePeriodo ? '+' : '') + ((esperado / basePeriodo - 1) * 100).toLocaleString('pt-BR', { maximumFractionDigits: 0 }) + '% sobre o ritmo atual'))),
+            f.contrapartida === 'aumento_volume' && h('div', { style: { marginTop: 10, padding: '10px 14px', border: '1px solid var(--border)', borderRadius: 'var(--radius-sm)', fontSize: 13 } },
+              temBase
+                ? h(React.Fragment, null,
+                    h('div', null, 'Volume que o cliente compra hoje: ', h('strong', null, acpQtd(baseMes, unidade) + ' por mês'),
+                      h('span', { style: { color: 'var(--text-muted)' } }, ' (média do faturamento de ' + acpMes(ctx.volume_mes_inicial) + ' a ' + acpMes(ctx.volume_mes_referencia) + ')')),
+                    h('div', { style: { marginTop: 4 } }, 'No ritmo atual, em ' + dias + ' dia(s): ', h('strong', null, acpQtd(basePeriodo, unidade))),
+                    empate != null && h('div', { style: { marginTop: 4 } }, 'Para faturar o mesmo que hoje com o preço promocional: ', h('strong', null, acpQtd(empate, unidade)),
+                      esperado > 0 && h('span', { style: { color: esperado >= empate ? 'var(--success)' : 'var(--danger)', fontWeight: 600 } },
+                        esperado >= empate ? '  · o volume esperado supera esse mínimo' : '  · o volume esperado fica abaixo desse mínimo')))
+                : h('span', { style: { color: 'var(--text-muted)' } }, 'Não há faturamento importado para calcular o volume atual deste cliente.'))),
+
+          mostraContrapartida && h('div', { style: { marginTop: 14 } },
+            h(Campo, { label: 'Observações' },
+              h('textarea', { className: 'form-textarea', rows: 2, 'aria-label': 'Observações', value: f.observacoes, onChange: e => set('observacoes', e.target.value) }))))),
+
+    h('div', { style: { marginTop: 16, display: 'flex', gap: 8, flexWrap: 'wrap' } },
+      h('button', { className: 'btn btn-primary', disabled: salvando || !mostraContrapartida, onClick: salvar }, salvando ? 'Enviando...' : 'Enviar para aprovação'),
+      h('button', { type: 'button', className: 'btn btn-secondary', disabled: salvando, onClick: onCancelar }, 'Cancelar')));
+}
+
+function PaginaAcoesPromocionais({ profile }) {
+  const toast = useToast();
+  const [acoes, setAcoes] = useState(null);
+  const [erro, setErro] = useState('');
+  const [criando, setCriando] = useState(false);
+  const [filtro, setFiltro] = useState('');
+  const [busca, setBusca] = useState('');
+  const [aberta, setAberta] = useState(null);
+  const [decidindo, setDecidindo] = useState(null); // { acao, ap, status }
+  const [cancelando, setCancelando] = useState(null);
+  const [texto, setTexto] = useState('');
+  const [ocupado, setOcupado] = useState(false);
+
+  async function carregar() {
+    const r = await sb.rpc('mc_listar_acoes_promocionais');
+    if (r.error) {
+      setErro(/mc_listar_acoes_promocionais|schema cache/i.test(r.error.message || '')
+        ? 'A Ação Promocional ainda não está disponível no banco (migração 20261214_acoes_promocionais.sql).' : r.error.message);
+      setAcoes([]); return;
+    }
+    setErro(''); setAcoes(r.data || []);
+  }
+  useEffect(() => { if (profile.papel === 'admin') carregar(); }, [profile.id]);
+
+  async function decidir() {
+    if (decidindo.status === 'reprovado' && !texto.trim()) return toast('Informe o motivo da reprovação.', 'error');
+    setOcupado(true);
+    const r = await sb.rpc('mc_decidir_acao_promocional', { p_aprovacao: decidindo.ap.id, p_status: decidindo.status, p_observacao: texto.trim() || null });
+    setOcupado(false);
+    if (r.error) return toast(r.error.message, 'error');
+    const d = r.data || {};
+    toast(d.acao === 'aprovada' ? 'Ação aprovada. O preço promocional passa a valer no Pedido durante o período.'
+      : d.acao === 'reprovada' ? 'Ação reprovada.' : 'Aprovado. Próxima etapa: ' + (ROLE_LABELS[d.proxima_etapa] || d.proxima_etapa) + '.', 'success');
+    limparCacheAcoesPromocionais(); setDecidindo(null); setTexto(''); carregar();
+  }
+  async function cancelar() {
+    if (texto.trim().length < 6) return toast('Informe o motivo (mínimo de 6 caracteres).', 'error');
+    setOcupado(true);
+    const r = await sb.rpc('mc_cancelar_acao_promocional', { p_acao: cancelando.id, p_motivo: texto.trim() });
+    setOcupado(false);
+    if (r.error) return toast(r.error.message, 'error');
+    toast('Ação cancelada. O preço promocional deixa de valer.', 'success');
+    limparCacheAcoesPromocionais(); setCancelando(null); setTexto(''); carregar();
+  }
+
+  if (profile.papel !== 'admin') return h('div', { className: 'card' }, h(Empty, { icon: '％', texto: 'Ação Promocional liberada somente para o Administrador por enquanto.' }));
+
+  const lista = (acoes || []).filter(a => (!filtro || a.status === filtro)
+    && casaBuscaCampos(busca, [a.codigo, a.cliente && a.cliente.razao_social, a.cliente && a.cliente.nome_fantasia, a.cliente && a.cliente.codigo_totvs,
+      a.produto && a.produto.codigo, a.produto && a.produto.descricao, a.solicitante]));
+  const conta = st => (acoes || []).filter(a => a.status === st).length;
+  const linha = (rotulo, valor, destaque) => h('tr', null, h('td', null, rotulo), h('td', { className: 'mono' + (destaque ? ' strong' : '') }, valor));
+
+  return h('div', null,
+    h('div', { className: 'page-head' },
+      h('div', null,
+        h('div', { className: 'page-title' }, 'Ação Promocional'),
+        h('div', { className: 'page-sub' }, 'Rebaixo de preço por cliente, produto e período, com aprovação e análise do resultado')),
+      !criando && h('button', { className: 'btn btn-primary', onClick: () => setCriando(true) }, '+ Nova ação')),
+
+    criando && h(FormAcaoPromocional, { onSalvo: () => { setCriando(false); carregar(); }, onCancelar: () => setCriando(false) }),
+
+    h('div', { className: 'card' },
+      h('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' } },
+        [['', 'Todas', (acoes || []).length], ...Object.keys(ACP_STATUS).map(st => [st, ACP_STATUS[st][0], conta(st)])].map(([st, rot, n]) =>
+          h('button', { key: st || 'todas', className: 'btn btn-sm ' + (filtro === st ? 'btn-primary' : 'btn-secondary'), onClick: () => setFiltro(st) }, rot + ' (' + n + ')')),
+        h('input', { className: 'form-input', style: { flex: '1 1 220px' }, 'aria-label': 'Buscar ação', placeholder: 'Buscar por código, cliente, produto ou solicitante', value: busca, onChange: e => setBusca(e.target.value) }))),
+
+    erro && h('div', { className: 'card', role: 'alert', style: { color: 'var(--danger)' } }, erro),
+    acoes === null ? h('div', { className: 'card' }, h('div', { className: 'page-sub' }, 'Carregando ações promocionais...'))
+    : lista.length === 0 ? h('div', { className: 'card' }, h(Empty, { icon: '％', texto: (acoes || []).length ? 'Nenhuma ação encontrada com esses filtros.' : 'Nenhuma ação promocional cadastrada.' }))
+    : lista.map(a => {
+        const st = ACP_STATUS[a.status] || [a.status, 'badge-gray'], an = analiseAcaoPromocional(a), un = a.unidade || (a.produto && a.produto.unidade) || '';
+        const pend = (a.aprovacoes || []).find(x => x.status === 'pendente');
+        const expandida = aberta === a.id;
+        return h('div', { className: 'card', key: a.id },
+          h('div', { style: { display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', gap: 10 } },
+            h('div', null,
+              h('div', { style: { fontSize: 15, fontWeight: 600 } }, a.codigo + ' · ' + identificacaoCliente(a.cliente || {})),
+              h('div', { style: { fontSize: 13, marginTop: 2 } }, ((a.produto && a.produto.codigo) || '') + ' — ' + ((a.produto && a.produto.descricao) || 'Produto')),
+              h('div', { style: { fontSize: 13, marginTop: 4 } }, 'De ', h('span', { className: 'mono' }, fmtMoeda(a.preco_tabela)), ' por ', h('strong', { className: 'mono' }, fmtMoeda(a.preco_promocional)),
+                (un ? ' / ' + un : '') + ' (−' + ((1 - Number(a.preco_promocional) / Number(a.preco_tabela)) * 100).toLocaleString('pt-BR', { maximumFractionDigits: 1 }) + '%)'
+                + ' · ' + fmtData(a.data_inicio) + ' a ' + fmtData(a.data_fim) + ' (' + an.dias + ' dia(s))'),
+              h('div', { style: { fontSize: 12, color: 'var(--text-muted)', marginTop: 2 } }, 'Solicitada por ' + (a.solicitante || '—') + ' em ' + fmtData(a.created_at)
+                + ' · Contrapartida: ' + ((ACP_CONTRAPARTIDAS.find(c => c[0] === a.contrapartida) || [])[1] || a.contrapartida)
+                + (a.volume_esperado != null ? ' · esperado ' + acpQtd(a.volume_esperado, un) : ''))),
+            h('div', { style: { display: 'flex', gap: 6, alignItems: 'flex-start', flexWrap: 'wrap' } },
+              h('span', { className: 'badge ' + st[1] }, st[0]),
+              pend && h('span', { className: 'badge badge-blue' }, 'Na vez: ' + (ROLE_LABELS[pend.etapa] || pend.etapa)),
+              an.fase && h('span', { className: 'badge ' + (an.fase === 'Em andamento' ? 'badge-blue' : 'badge-gray') }, an.fase),
+              an.parecer && h('span', { className: 'badge ' + an.parecer.classe }, an.parecer.texto))),
+          h('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 12 } },
+            h('button', { className: 'btn btn-secondary btn-sm', onClick: () => setAberta(expandida ? null : a.id) }, expandida ? 'Fechar detalhes' : 'Aprovação e análise'),
+            pend && h('button', { className: 'btn btn-primary btn-sm', onClick: () => { setTexto(''); setDecidindo({ acao: a, ap: pend, status: 'aprovado' }); } }, 'Aprovar como ' + (ROLE_LABELS[pend.etapa] || pend.etapa)),
+            pend && h('button', { className: 'btn btn-danger btn-sm', onClick: () => { setTexto(''); setDecidindo({ acao: a, ap: pend, status: 'reprovado' }); } }, 'Reprovar'),
+            ['em_aprovacao', 'aprovada'].includes(a.status) && h('button', { className: 'btn btn-secondary btn-sm', onClick: () => { setTexto(''); setCancelando(a); } },
+              a.status === 'aprovada' ? 'Encerrar ação' : 'Cancelar')),
+
+          expandida && h('div', { style: { marginTop: 14 } },
+            a.observacoes && linhaInfo('Observações', a.observacoes),
+            a.status === 'cancelada' && linhaInfo('Cancelamento', (a.cancelamento_motivo || '—') + (a.cancelada_em ? ' · ' + fmtData(a.cancelada_em) : '')),
+            h('div', { className: 'sub-title' }, 'Aprovação'),
+            h('div', { className: 'table-wrap' }, h('table', null,
+              h('thead', null, h('tr', null, ['Etapa', 'Responsável', 'Situação', 'Decidido por', 'Quando', 'Observação'].map(c => h('th', { key: c }, c)))),
+              h('tbody', null, (a.aprovacoes || []).map(x => h('tr', { key: x.id },
+                h('td', null, ROLE_LABELS[x.etapa] || x.etapa),
+                h('td', null, x.responsavel || 'Perfil ' + (ROLE_LABELS[x.etapa] || x.etapa)),
+                h('td', null, h('span', { className: 'badge ' + (STATUS_CLASSE[x.status] || 'badge-gray') }, x.status === 'pendente' ? 'na vez' : (STATUS_LABEL[x.status] || x.status))),
+                h('td', null, x.aprovador || '—'),
+                h('td', { className: 'mono' }, x.decidido_em ? fmtData(x.decidido_em) : '—'),
+                h('td', null, x.observacao || '—')))))),
+            h('div', { className: 'sub-title' }, 'Análise da ação'),
+            h('div', { className: 'table-wrap' }, h('table', null,
+              h('tbody', null,
+                linha('Volume antes da ação', a.volume_atual_mes != null && Number(a.volume_meses_base) > 0
+                  ? acpQtd(a.volume_atual_mes, un) + ' por mês (média de ' + a.volume_meses_base + ' mês(es) até ' + acpMes(a.volume_mes_referencia) + ')' : 'Sem faturamento importado na data da solicitação'),
+                linha('No ritmo anterior, em ' + an.dias + ' dia(s)', an.base != null ? acpQtd(an.base, un) + ' · ' + fmtMoeda(an.receitaBase) + ' a preço de tabela' : '—'),
+                linha('Volume esperado (contrapartida)', acpQtd(an.esperado, un)),
+                linha('Volume mínimo para faturar o mesmo', an.empate != null ? acpQtd(an.empate, un) : '—'),
+                linha('Vendido — pedidos do sistema', acpQtd((a.pedidos || {}).quantidade, un) + ' · ' + fmtMoeda((a.pedidos || {}).valor) + ' · ' + ((a.pedidos || {}).pedidos || 0) + ' pedido(s)'
+                  + (Number((a.pedidos || {}).quantidade) > 0 ? ' · ' + acpQtd((a.pedidos || {}).quantidade_preco_acao, un) + ' no preço da ação' : ''), an.fonte === 'pedidos'),
+                linha('Vendido — faturamento importado', !an.fatCompleto ? 'Mês(es) do período ainda não importado(s)'
+                  : acpQtd((a.faturamento || {}).quantidade, un) + ' · ' + fmtMoeda((a.faturamento || {}).valor) + (an.fatExato ? '' : ' · mês inteiro (a ação não cobre o mês todo)'), an.fonte === 'faturamento'),
+                linha('Atingimento do volume esperado', an.atingimento != null ? (an.atingimento * 100).toLocaleString('pt-BR', { maximumFractionDigits: 0 }) + '%' : '—'),
+                linha('Faturamento na ação × ritmo anterior' + (an.fase === 'Em andamento' ? ' (' + an.decorridos + ' de ' + an.dias + ' dias)' : ''), an.variacao != null ? (an.variacao >= 0 ? '+' : '−') + fmtMoeda(Math.abs(an.variacao)).replace('-', '') : '—', true)))),
+            h('div', { className: 'page-sub', style: { marginTop: 8 } },
+              (an.fase === 'Encerrada' ? 'Resultado apurado pelo ' : an.fase ? 'Parcial até hoje, pelo ' : 'Números pelo ')
+              + (an.fonte === 'faturamento' ? 'faturamento importado' : 'que foi lançado em pedidos do sistema') + '. '
+              + 'A comparação é de faturamento (preço × volume); não considera custo nem margem do produto.'
+              + (an.parecer ? ' Parecer: ' + an.parecer.texto + (an.parecer.texto === 'Benéfica' ? ' — faturou mais do que faturaria no ritmo anterior a preço de tabela.'
+                  : an.parecer.texto === 'Não benéfica' ? ' — faturou igual ou menos do que faturaria no ritmo anterior a preço de tabela.' : '.') : ''))));
+      }),
+
+    decidindo && h(Modal, { titulo: (decidindo.status === 'aprovado' ? 'Aprovar' : 'Reprovar') + ' ' + decidindo.acao.codigo, sub: 'Etapa: ' + (ROLE_LABELS[decidindo.ap.etapa] || decidindo.ap.etapa) + ' · ' + identificacaoCliente(decidindo.acao.cliente || {}),
+        onClose: () => { if (!ocupado) setDecidindo(null); },
+        acoes: [h('button', { key: 'c', className: 'btn btn-secondary', disabled: ocupado, onClick: () => setDecidindo(null) }, 'Voltar'),
+          h('button', { key: 'o', className: 'btn ' + (decidindo.status === 'aprovado' ? 'btn-primary' : 'btn-danger'), disabled: ocupado, onClick: decidir }, ocupado ? 'Gravando...' : decidindo.status === 'aprovado' ? 'Confirmar aprovação' : 'Confirmar reprovação')] },
+      h(Campo, { label: decidindo.status === 'aprovado' ? 'Observação (opcional)' : 'Motivo da reprovação', obrigatorio: decidindo.status !== 'aprovado' },
+        h('textarea', { className: 'form-textarea', rows: 3, 'aria-label': 'Observação da decisão', value: texto, onChange: e => setTexto(e.target.value) }))),
+
+    cancelando && h(Modal, { titulo: (cancelando.status === 'aprovada' ? 'Encerrar ' : 'Cancelar ') + cancelando.codigo, sub: 'O preço promocional deixa de valer no Pedido. Esta decisão não pode ser desfeita.',
+        onClose: () => { if (!ocupado) setCancelando(null); },
+        acoes: [h('button', { key: 'c', className: 'btn btn-secondary', disabled: ocupado, onClick: () => setCancelando(null) }, 'Voltar'),
+          h('button', { key: 'o', className: 'btn btn-danger', disabled: ocupado, onClick: cancelar }, ocupado ? 'Gravando...' : 'Confirmar')] },
+      h(Campo, { label: 'Motivo', obrigatorio: true },
+        h('textarea', { className: 'form-textarea', rows: 3, 'aria-label': 'Motivo do cancelamento', value: texto, onChange: e => setTexto(e.target.value) }))));
+}
+
+// =====================================================================
 // PAGINA: FICHAS (tabela geral - hierarquia garantida pelo RLS)
 // =====================================================================
 function PaginaFichas({ profile, ehPreview, onChanged }) {
@@ -5223,7 +5643,8 @@ function PaginaPendencias({ profile, visao, ehPreview, onChanged }) {
               h('div', { style: { fontSize: 16, fontWeight: 600 } }, identificacaoCliente(cli)),
               cli.nome_fantasia && h('div',{style:{fontSize:11,color:'var(--text-muted)'}},'Nome fantasia: '+cli.nome_fantasia),
               h('div', { style: { fontSize: 12, color: 'var(--text-muted)' } },
-                'Solicitado por ' + ((sol.usuarios && sol.usuarios.nome) || '—') + ' em ' + fmtData(sol.created_at))),
+                'Solicitado por ' + ((sol.usuarios && sol.usuarios.nome) || '—') + ' em ' + fmtData(sol.created_at)),
+              h(SeloAcaoPromocional, { clienteId: sol.cliente_id, data: sol.created_at })),
             h('div', { style: { display: 'flex', gap: 6, alignItems: 'flex-start' } },
               h('span', { className: `badge ${sol.tipo === 'troca' ? 'badge-yellow' : 'badge-blue'}` },
                 sol.categoria === 'bonificacao' ? 'Bonificação' :
@@ -6953,7 +7374,8 @@ function CardSolicitacao({ s,rotas=[],erroRotas='',indicadores,onAbrirBonificaco
         h('div', { style: { fontSize: 15, fontWeight: 600 } }, identificacaoCliente(cli)),
         cli.nome_fantasia && h('div', { style: { fontSize: 12, color: 'var(--text-muted)' } }, 'Nome fantasia: ' + cli.nome_fantasia),
         h('div', { style: { fontSize: 12, color: 'var(--text-muted)' } }, resumo + ' · aberta em ' + fmtData(s.created_at)),
-        s.patrimonio && h('div', { style: { fontSize: 12, color: 'var(--text-muted)' } }, 'Patrimônio: ' + s.patrimonio)),
+        s.patrimonio && h('div', { style: { fontSize: 12, color: 'var(--text-muted)' } }, 'Patrimônio: ' + s.patrimonio),
+        h(SeloAcaoPromocional, { clienteId: s.cliente_id, data: s.created_at })),
       h('div', { style: { display: 'flex', gap: 6, alignItems: 'flex-start', flexWrap: 'wrap' } },
         h('span', { className: 'badge badge-blue' }, tituloTipo),
         s.status_fluxo && h('span', { className: `badge ${s.status_fluxo === 'concluida' ? 'badge-green' : 'badge-yellow'}` }, s.status_fluxo),
@@ -12341,6 +12763,7 @@ function PaginaPedidos({ profile }) {
   const [operacaoPedido,setOperacaoPedido]=useState('01');
   const [tabelaPrecoCliente, setTabelaPrecoCliente] = useState({});
   const [precosHistoricosCliente,setPrecosHistoricosCliente]=useState({});
+  const [acoesPromoPedido,setAcoesPromoPedido]=useState({}); // produto_id -> ação promocional valendo na data do pedido
   const [pedidoConfirmado,setPedidoConfirmado]=useState(null);
   const [erroGravacaoPedido,setErroGravacaoPedido]=useState(null);
   const [acordosBonifPedido,setAcordosBonifPedido]=useState([]);
@@ -12648,6 +13071,18 @@ function PaginaPedidos({ profile }) {
         .eq('tabela_id', cli.tabela_preco_id);
       (tpItens || []).forEach(tp => { mapaTabelaPreco[tp.produto_id] = Number(tp.preco_unitario); });
       setTabelaPrecoCliente(mapaTabelaPreco);
+    }
+    // Ação promocional aprovada valendo na data do pedido: o preço promocional entra no lugar do de tabela.
+    const promoPedido = {};
+    try {
+      limparCacheAcoesPromocionais();
+      (await acoesPromocionaisDoCliente(cli.id)).filter(a => a.data_inicio <= lancando.data && a.data_fim >= lancando.data)
+        .forEach(a => { promoPedido[a.produto_id] = a; mapaTabelaPreco[a.produto_id] = Number(a.preco_promocional); });
+    } catch (e) { /* sem a consulta, segue com o preço de tabela */ }
+    setAcoesPromoPedido(promoPedido);
+    if (Object.keys(promoPedido).length) {
+      setTabelaPrecoCliente({ ...mapaTabelaPreco });
+      toast('Cliente com ação promocional nesta data: ' + Object.values(promoPedido).map(a => a.produto_codigo + ' a ' + fmtMoeda(a.preco_promocional) + ' (' + a.codigo + ')').join('; '), 'success');
     }
     await carregarBonificacoesSolicitadas(cli.id);
 
@@ -13672,7 +14107,11 @@ function PaginaPedidos({ profile }) {
                             h('td', null, h('input', { className: 'form-input sm', style: { width: 70 }, type: 'number', min: 0, step:'any',
                               value: it.quantidade, disabled:!!it.solicitacao_bonificacao_id, onChange: e => setItem(i, 'quantidade', e.target.value) })),
                             h('td', null, h('input', { className: 'form-input sm', style: { width: 110, minWidth:110 }, type: 'number', step: '0.01', min: 0, placeholder:'Informe preço',
-                              value: (it.tipo_item || 'venda') === 'bonificacao' ? 0 : (it.valor_unitario??''), disabled: (it.tipo_item || 'venda') === 'bonificacao', onChange: e => setItem(i, 'valor_unitario', e.target.value) })),
+                              value: (it.tipo_item || 'venda') === 'bonificacao' ? 0 : (it.valor_unitario??''), disabled: (it.tipo_item || 'venda') === 'bonificacao', onChange: e => setItem(i, 'valor_unitario', e.target.value) }),
+                              acoesPromoPedido[it.produto_id] && (it.tipo_item || 'venda') !== 'bonificacao' && h('div', { style: { fontSize: 11, fontWeight: 600, color: '#9a3412', marginTop: 3, whiteSpace: 'nowrap' },
+                                title: 'Ação promocional ' + acoesPromoPedido[it.produto_id].codigo + ' de ' + fmtData(acoesPromoPedido[it.produto_id].data_inicio) + ' a ' + fmtData(acoesPromoPedido[it.produto_id].data_fim)
+                                  + '. Preço de tabela: ' + fmtMoeda(acoesPromoPedido[it.produto_id].preco_tabela) },
+                                '⚑ Ação promocional' + (Math.abs(Number(it.valor_unitario) - Number(acoesPromoPedido[it.produto_id].preco_promocional)) < 0.005 ? '' : ': ' + fmtMoeda(acoesPromoPedido[it.produto_id].preco_promocional)))),
                             h('td', { className: 'mono strong' }, vt > 0 ? fmtMoeda(vt) : '—'),
                             h('td', null, h('button', { className: 'btn btn-danger btn-sm', disabled:!!(it.solicitacao_bonificacao_id&&it.item_id), onClick: () => removeItem(i) }, '\u2717')));
                         }),
@@ -15087,6 +15526,7 @@ function App() {
   else if (paginaAtual === 'gamificacao') conteudo = profile.papel==='admin'?h(PaginaGamificacaoComercial,{profile}):h('div',{className:'empty-state'},'Acesso restrito ao administrador.');
   else if (paginaAtual === 'emissao') conteudo = h(PaginaEmissao, { profile, onSaved: () => setPagina('solicitacoes') });
   else if (paginaAtual === 'atualizacao_cliente') conteudo = h(PaginaAtualizacaoCliente, { profile, onSaved: () => setPagina('solicitacoes') });
+  else if (paginaAtual === 'acoes_promocionais') conteudo = h(PaginaAcoesPromocionais, { profile });
   else if (paginaAtual === 'fichas') conteudo = h(PaginaFichas, { profile, ehPreview, onChanged:atualizarContador });
   else if (paginaAtual === 'clientes') conteudo = h(PaginaClientes, { profile, modulo });
   else if (paginaAtual === 'solicitacoes') conteudo = h(PaginaSolicitacoes, { profile, visao, modulo, ehPreview, onChanged:atualizarContador });
