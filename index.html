@@ -3717,6 +3717,7 @@ function FormAcaoPromocional({ onSalvo, onCancelar }) {
   const [erroCtx, setErroCtx] = useState('');
   const [f, setF] = useState({ preco: '', inicio: '', fim: '', contrapartida: '', esperado: '', observacoes: '' });
   const [salvando, setSalvando] = useState(false);
+  const [modoPreco, setModoPreco] = useState('unidade'); // 'unidade' (caixa/pacote) ou 'kg'
   const set = (k, v) => setF(prev => ({ ...prev, [k]: v }));
 
   useEffect(() => {
@@ -3731,7 +3732,7 @@ function FormAcaoPromocional({ onSalvo, onCancelar }) {
           lista.push(...(r.data || []));
           if ((r.data || []).length < 1000) break;
         }
-        const rp = await sb.from('produtos').select('id,codigo,descricao,unidade').eq('ativo', true).order('codigo').limit(5000);
+        const rp = await sb.from('produtos').select('id,codigo,descricao,unidade,peso_kg').eq('ativo', true).order('codigo').limit(5000);
         if (rp.error) throw rp.error;
         if (ativo) { setClientes(lista); setProdutos(rp.data || []); }
       } catch (e) { if (ativo) { setErroCarga(e.message || String(e)); setClientes([]); setProdutos([]); } }
@@ -3758,7 +3759,11 @@ function FormAcaoPromocional({ onSalvo, onCancelar }) {
     : produtos.filter(p => casaBuscaCampos(buscaProd, [p.codigo, p.descricao])), [produtos, buscaProd]);
 
   const precoTabela = ctx && ctx.preco_tabela != null ? Number(ctx.preco_tabela) : null;
-  const preco = moedaParaNumero(f.preco) || 0;
+  // O preço pode ser digitado por caixa/pacote ou por kg; o que vale (e é gravado) é sempre o da unidade de venda.
+  const pesoKg = produto && Number(produto.peso_kg) > 0 ? Number(produto.peso_kg) : null;
+  const porKg = modoPreco === 'kg' && pesoKg != null;
+  const precoDigitado = moedaParaNumero(f.preco) || 0;
+  const preco = porKg ? Math.round(precoDigitado * pesoKg * 100) / 100 : precoDigitado;
   const dias = acpDias(f.inicio, f.fim);
   const unidade = (ctx && ctx.unidade) || (produto && produto.unidade) || '';
   const precoOk = precoTabela != null && preco > 0 && preco < precoTabela;
@@ -3831,7 +3836,8 @@ function FormAcaoPromocional({ onSalvo, onCancelar }) {
           h('div', { style: { padding: '10px 14px', background: 'var(--accent-subtle)', borderRadius: 'var(--radius-sm)', fontSize: 13 } },
             precoTabela != null
               ? h(React.Fragment, null, 'Preço que o cliente paga hoje: ', h('strong', { style: { fontFamily: "'JetBrains Mono', monospace" } }, fmtMoeda(precoTabela)),
-                  h('span', { style: { color: 'var(--text-muted)' } }, (unidade ? ' / ' + unidade : '') + ' · tabela de preço ' + (ctx.tabela_preco || '—')))
+                  h('span', { style: { color: 'var(--text-muted)' } }, (unidade ? ' / ' + unidade : '') + (pesoKg != null ? ' · ' + fmtMoeda(precoTabela / pesoKg) + ' / kg (' + acpQtd(pesoKg) + ' kg por ' + (unidade || 'unidade') + ')' : '')
+                    + ' · tabela de preço ' + (ctx.tabela_preco || '—')))
               : h('span', { style: { color: 'var(--danger)', fontWeight: 600 } }, ctx.tabela_preco
                   ? 'Este produto não tem preço na tabela ' + ctx.tabela_preco + ' do cliente. Ajuste a tabela antes de solicitar a ação.'
                   : 'Este cliente não tem tabela de preço vinculada. Vincule a tabela antes de solicitar a ação.')),
@@ -3839,10 +3845,18 @@ function FormAcaoPromocional({ onSalvo, onCancelar }) {
             'Já existe ação para este cliente e produto: ' + emAberto.map(x => x.codigo + ' (' + (ACP_STATUS[x.status] || [x.status])[0] + ', ' + fmtData(x.data_inicio) + ' a ' + fmtData(x.data_fim) + ')').join('; ')
             + '. O novo período não pode se sobrepor.'),
           precoTabela != null && h('div', { className: 'form-grid', style: { marginTop: 14 } },
-            h(Campo, { label: 'Preço promocional (R$' + (unidade ? ' / ' + unidade : '') + ')', obrigatorio: true },
+            h(Campo, { label: 'Informar o preço por' },
+              h('select', { className: 'form-select', 'aria-label': 'Informar o preço por', value: porKg ? 'kg' : 'unidade',
+                  onChange: e => { setModoPreco(e.target.value); set('preco', ''); } },
+                h('option', { value: 'unidade' }, unidade === 'CX' ? 'Caixa' : unidade === 'PT' ? 'Pacote' : (unidade || 'Unidade de venda')),
+                h('option', { value: 'kg', disabled: pesoKg == null }, pesoKg == null ? 'Kg (produto sem peso cadastrado)' : 'Kg')),
+              pesoKg == null && h('div', { style: { fontSize: 12, marginTop: 4, color: 'var(--text-muted)' } }, 'Este produto não tem peso cadastrado; informe o preço por ' + (unidade || 'unidade') + '.')),
+            h(Campo, { label: 'Preço promocional (R$ / ' + (porKg ? 'kg' : (unidade || 'unidade')) + ')', obrigatorio: true },
               h(Input, { value: f.preco, inputMode: 'numeric', placeholder: '0,00', 'aria-label': 'Preço promocional', onChange: e => set('preco', mascaraMoeda(e.target.value)) }),
+              preco > 0 && pesoKg != null && h('div', { style: { fontSize: 12, marginTop: 4, fontWeight: 600 } },
+                porKg ? 'Equivale a ' + fmtMoeda(preco) + ' / ' + (unidade || 'unidade') : 'Equivale a ' + fmtMoeda(preco / pesoKg) + ' / kg'),
               preco > 0 && h('div', { style: { fontSize: 12, marginTop: 4, color: precoOk ? 'var(--text-muted)' : 'var(--danger)' } },
-                precoOk ? 'Rebaixo de ' + fmtMoeda(precoTabela - preco) + ' (' + ((1 - preco / precoTabela) * 100).toLocaleString('pt-BR', { maximumFractionDigits: 1 }) + '%)'
+                precoOk ? 'Rebaixo de ' + fmtMoeda(precoTabela - preco) + (unidade ? ' / ' + unidade : '') + ' (' + ((1 - preco / precoTabela) * 100).toLocaleString('pt-BR', { maximumFractionDigits: 1 }) + '%)'
                   : 'O preço promocional deve ser menor que o de tabela.')),
             h(Campo, { label: 'Início', obrigatorio: true }, h(Input, { type: 'date', 'aria-label': 'Início', value: f.inicio, onChange: e => set('inicio', e.target.value) })),
             h(Campo, { label: 'Fim', obrigatorio: true },
