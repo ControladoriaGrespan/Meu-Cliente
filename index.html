@@ -11031,7 +11031,7 @@ function MapaClientesVisita({consulta,centroGPS,administrador,chaveSessao,aoAbri
     registros&&h('div',{style:{display:'flex',flexWrap:'wrap',gap:'6px 14px',marginBottom:8}},
       Object.values(FAIXAS_CONSUMO).map(f=>h('span',{key:f.rotulo,style:{fontSize:12}},
         h('span',{'aria-hidden':true,style:{display:'inline-block',width:10,height:10,marginRight:5,borderRadius:'50%',background:f.cor}}),f.rotulo))),
-    meses>0&&h('p',{style:{fontSize:12}},'Média de kg vendidos por mês · '+meses+' de 10 meses importados.'),
+    meses>0&&h('p',{style:{fontSize:12}},'Média de kg vendidos por mês · '+meses+(meses===1?' mês importado.':' meses importados.')),
     semPonto>0&&h('p',{style:{fontSize:12}},semPonto+' cliente(s) sem coordenadas cadastradas. Consulte-os na lista abaixo.'),
     registros&&!pontos.length&&h('p',null,'Nenhum cliente com coordenadas cadastradas neste município.'),
     erroVisual&&h('p',{role:'alert'},erroVisual),
@@ -11193,7 +11193,7 @@ function ClientesVisitaTecnica({profile,visao}){
       consumo.erro?h('p',{role:'alert'},consumo.erro):
         !consumo.itens?h('p',{role:'status'},'Consultando consumo…'):
         !consumo.itens.length?h('p',null,'Nenhum consumo importado para este cliente.'):
-        h(React.Fragment,null,h('p',null,consumo.itens[0].meses+' de 10 meses importados · jan–out/2026'),
+        h(React.Fragment,null,h('p',null,consumo.itens[0].meses+(Number(consumo.itens[0].meses)===1?' mês de faturamento importado':' meses de faturamento importados')),
           h('div',{className:'table-wrap'},
             h('table',null,h('thead',null,h('tr',null,['SKU','Produto','Unidade','Venda/mês','Bonificação/mês'].map(t=>h('th',{key:t},t)))),
               h('tbody',null,consumo.itens.map(item=>h('tr',{key:item.codigo+'|'+item.unidade},
@@ -14438,9 +14438,12 @@ function mesFaturamento(valor){
   const br=/^(\d{1,2})\/(\d{1,2})\/(\d{2}|\d{4})$/.exec(texto);
   const [,ano,mes,dia]=iso||(br?[null,br[3].length===2?'20'+br[3]:br[3],br[2],br[1]]:[]);
   const data=new Date(Date.UTC(Number(ano),Number(mes)-1,Number(dia)));
-  if(Number(ano)!==2026||!(Number(mes)>=1&&Number(mes)<=10)||data.getUTCDate()!==Number(dia))return null;
-  return '2026-'+String(mes).padStart(2,'0')+'-01';
+  // Aceita qualquer mês a partir de 2020; só recusa data inexistente ou posterior a hoje.
+  const hoje=new Date(),limite=Date.UTC(hoje.getFullYear(),hoje.getMonth(),hoje.getDate());
+  if(!(Number(ano)>=2020)||!(Number(mes)>=1&&Number(mes)<=12)||data.getUTCDate()!==Number(dia)||data.getTime()>limite)return null;
+  return String(Number(ano))+'-'+String(Number(mes)).padStart(2,'0')+'-01';
 }
+const mesAnoFaturamento=m=>m.slice(5,7)+'/'+m.slice(0,4);
 const COLUNAS_NF_TOTVS=['documento','serie','cliente','loja','data','tipo','produto','quantidade','total','cfop','tes','tipo_operacao','tipo_operacao_descricao','finalidade_tes','peso_bruto'];
 function tipoFaturamentoTotvs(linha){
   const operacao=codigoFaturamento(linha.tipo_operacao);
@@ -14484,7 +14487,7 @@ function lerFaturamentoArquivo(bruto,nome){
         : null;
       const emissao=data&&data.y?`${data.y}-${String(data.m).padStart(2,'0')}-${String(data.d).padStart(2,'0')}`:info.data;
       const mes=mesFaturamento(emissao);
-      if(!mes){erros.push([i+1,'Data de emissão fora do período ou inválida',false]);continue;}
+      if(!mes){erros.push([i+1,'Data de emissão inválida, anterior a 2020 ou posterior a hoje',false]);continue;}
       meses.add(mes);
       if(tipo==='fora'){fora++;continue;}
       if(tipo==='indefinido'){erros.push([i+1,'Operação sem classificação (TES '+info.tes+' / CFOP '+info.cfop+')',false]);continue;}
@@ -14536,7 +14539,7 @@ function prepararFaturamento(rows,clientes,produtos){
     const peso=numeroFaturamento(pesoInformado);
     const p=itens[0],u=unidade(r.origem_totvs?p?.unidade:r.unidade);
     let erro,cadastral=false;
-    if(!mes)erro='Data de emissão inválida ou fora de jan–out/2026';
+    if(!mes)erro='Data de emissão inválida, anterior a 2020 ou posterior a hoje';
     else if(clientesDaLoja.length!==1){cadastral=true;erro='Cliente/loja '+r.codigo_totvs+'/'+(r.loja_totvs||'—')+' não cadastrado ou ambíguo';}
     else if(itens.length!==1){cadastral=true;erro='SKU '+r.codigo_produto+' não cadastrado ou ambíguo';}
     else if(!tipo)erro='Classifique o item como Venda ou Bonificação';
@@ -14607,7 +14610,7 @@ function ImportadorFaturamentoVisita(){
     if(ocupado||!previa?.grupos.length||previa.temBloqueios||(previa.erros.length&&!aceitaPendencias))return;
     setOcupado(true);setErro('');setStatus('Preparando carga…');
     try{
-      const {data:carga,error}=await sb.rpc('vt_carga_faturamento_iniciar',{p_arquivo:(previa.resumos.length===1?previa.resumos[0].arquivo:previa.resumos.length+' arquivos TOTVS · '+previa.meses.map(m=>m.slice(5,7)).join(',')+'/2026'),p_total:previa.grupos.length});
+      const {data:carga,error}=await sb.rpc('vt_carga_faturamento_iniciar',{p_arquivo:(previa.resumos.length===1?previa.resumos[0].arquivo:(previa.resumos.length+' arquivos TOTVS · '+previa.meses.map(mesAnoFaturamento).join(',')).slice(0,255)),p_total:previa.grupos.length});
       if(error)throw error;
       for(let i=0;i<previa.grupos.length;i+=400){
         const lote=previa.grupos.slice(i,i+400);
@@ -14621,12 +14624,12 @@ function ImportadorFaturamentoVisita(){
     }catch(e){setErro(e.message||String(e));setStatus('');}
     finally{setOcupado(false);}
   }
-  const modelo=()=>downloadXlsx('modelo_faturamento_jan_out_2026',COLUNAS_FATURAMENTO,[
+  const modelo=()=>downloadXlsx('modelo_faturamento',COLUNAS_FATURAMENTO,[
     ['2026-01-15','000123','01','10001','PT','12','420,00','Venda','48'],
     ['2026-01-15','000123','01','10001','PT','2','70,00','Bonificação','8']
   ]);
   return h('div',{className:'card',style:{marginBottom:16}},
-    h('h3',null,'Faturamento e bonificações · jan–out/2026'),
+    h('h3',null,'Faturamento e bonificações'),
     h('p',null,'Selecione os relatórios originais de notas fiscais do TOTVS. A primeira aba contém a base de itens. O sistema classifica vendas e bonificações, usa o peso bruto da NF e substitui a carga dos meses selecionados ao confirmar.'),
     h('div',{style:{display:'flex',gap:10,flexWrap:'wrap',alignItems:'center'}},
       h('input',{'aria-label':'Arquivos de faturamento',type:'file',multiple:true,accept:'.xlsx,.xls,.csv,.tsv',disabled:ocupado,
@@ -14638,7 +14641,7 @@ function ImportadorFaturamentoVisita(){
       h('div',{className:'table-wrap'},h('table',null,
         h('thead',null,h('tr',null,['Arquivo e aba','Meses','Venda conciliada','Bonificação conciliada','Outras operações'].map(t=>h('th',{key:t},t)))),
         h('tbody',null,previa.resumos.map(r=>h('tr',{key:r.arquivo},
-          h('td',null,r.arquivo+' · '+r.aba),h('td',null,r.meses.map(m=>m.slice(5,7)+'/2026').join(', ')),
+          h('td',null,r.arquivo+' · '+r.aba),h('td',null,r.meses.map(mesAnoFaturamento).join(', ')),
           h('td',null,r.venda.linhas+' itens · '+moeda.format(r.venda.valor)),
           h('td',null,r.bonificacao.linhas+' itens · '+moeda.format(r.bonificacao.valor)),h('td',null,r.fora)))))),
       previa.resumos.some(r=>r.semPeso)&&h('p',null,'Há vendas sem peso. Esses clientes ficam sem classificação se o cadastro também estiver sem peso.'),
