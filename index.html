@@ -698,6 +698,7 @@ function menuForModulo(modulo, papel, papelReal=papel) {
     ...(papel==='admin'?[{id:'gestao_carteiras',label:'Gestão de Carteiras',icon:'⇄'}]:[]),
     ...(papel==='admin'?[{id:'auditoria_acessos',label:'Auditoria de Acessos',icon:'◷'}]:[]),
     {id:'config_modulos',label:'Módulos e Carteiras',icon:'▦'},
+    ...(papel==='admin'?[{id:'cadastro_itens',label:'Cadastro de Itens',icon:'▤'}]:[]),
     {id:'importacao',label:'Importações',icon:'⇧'},
     {id:'relatorios_admin',label:'Relatórios',icon:'▤'}
   ];
@@ -14872,6 +14873,145 @@ function ImportadorFaturamentoVisita(){
       h('button',{className:'btn btn-primary',disabled:ocupado||previa.temBloqueios||(previa.erros.length>0&&!aceitaPendencias),onClick:confirmar},'Confirmar importação')));
 }
 
+// =====================================================================
+// PAGINA: CADASTRO DE ITENS (Administração)
+// Item bloqueado = produtos.ativo false: some das listas de escolha de Pedidos, Solicitações e
+// Ação Promocional, mas continua no histórico, nas tabelas de preço e no faturamento importado.
+// =====================================================================
+const ITENS_UNIDADES = ['CX', 'PT', 'FD', 'KG', 'UN'];
+function PaginaCadastroItens({ profile }) {
+  const toast = useToast();
+  const [itens, setItens] = useState(null);
+  const [erro, setErro] = useState('');
+  const [temAuditoria, setTemAuditoria] = useState(true);
+  const [busca, setBusca] = useState('');
+  const [filtro, setFiltro] = useState('');
+  const [editando, setEditando] = useState(null);   // { id?, codigo, descricao, unidade, peso, grupo }
+  const [bloqueando, setBloqueando] = useState(null); // item que vai ser bloqueado/desbloqueado
+  const [motivo, setMotivo] = useState('');
+  const [ocupado, setOcupado] = useState(false);
+  const admin = profile.papel === 'admin';
+
+  async function carregar() {
+    const base = 'id,codigo,descricao,unidade,peso_kg,grupo_tributario_tes,ativo';
+    let r = await sb.from('produtos').select(base + ',bloqueado_em,bloqueio_motivo,bloqueado_por').order('codigo').limit(10000);
+    // Banco ainda sem as colunas de registro do bloqueio (migração 20261217): a tela funciona sem motivo/data.
+    if (r.error && /bloqueado_em|bloqueio_motivo|bloqueado_por/.test(r.error.message || '')) {
+      setTemAuditoria(false);
+      r = await sb.from('produtos').select(base).order('codigo').limit(10000);
+    }
+    if (r.error) { setErro(r.error.message); setItens([]); return; }
+    setErro(''); setItens(r.data || []);
+  }
+  useEffect(() => { if (admin) carregar(); }, [profile.id]);
+
+  async function salvar() {
+    const codigo = String(editando.codigo || '').trim(), descricao = String(editando.descricao || '').trim().toUpperCase();
+    const pesoTxt = String(editando.peso == null ? '' : editando.peso).trim().replace(',', '.'), peso = pesoTxt === '' ? 0 : Number(pesoTxt);
+    if (!codigo) return toast('Informe o código do item.', 'error');
+    if (!descricao) return toast('Informe a descrição do item.', 'error');
+    if (!editando.unidade) return toast('Selecione a unidade.', 'error');
+    if (!Number.isFinite(peso) || peso < 0) return toast('Peso inválido.', 'error');
+    if (!editando.id && (itens || []).some(x => String(x.codigo).trim() === codigo)) return toast('Já existe um item com o código ' + codigo + '.', 'error');
+    const dados = { descricao, unidade: editando.unidade, peso_kg: peso, grupo_tributario_tes: String(editando.grupo || '').trim().toUpperCase() || null };
+    setOcupado(true);
+    const r = editando.id ? await sb.from('produtos').update(dados).eq('id', editando.id).select('id')
+      : await sb.from('produtos').insert({ codigo, ...dados }).select('id');
+    setOcupado(false);
+    if (r.error) return toast(r.error.message, 'error');
+    if (!(r.data || []).length) return toast('O item não foi gravado. Verifique sua permissão.', 'error');
+    toast(editando.id ? 'Item atualizado.' : 'Item ' + codigo + ' cadastrado.', 'success');
+    setEditando(null); carregar();
+  }
+
+  async function alternarBloqueio() {
+    const bloquear = bloqueando.ativo !== false;
+    const dados = { ativo: !bloquear };
+    if (temAuditoria) Object.assign(dados, bloquear
+      ? { bloqueado_em: new Date().toISOString(), bloqueado_por: profile.id, bloqueio_motivo: motivo.trim() || null }
+      : { bloqueado_em: null, bloqueado_por: null, bloqueio_motivo: null });
+    setOcupado(true);
+    const r = await sb.from('produtos').update(dados).eq('id', bloqueando.id).select('id');
+    setOcupado(false);
+    if (r.error) return toast(r.error.message, 'error');
+    if (!(r.data || []).length) return toast('O item não foi alterado. Verifique sua permissão.', 'error');
+    toast(bloquear ? 'Item ' + bloqueando.codigo + ' bloqueado. Ele deixa de aparecer nas novas escolhas de produto.' : 'Item ' + bloqueando.codigo + ' desbloqueado.', 'success');
+    setBloqueando(null); setMotivo(''); carregar();
+  }
+
+  if (!admin) return h('div', { className: 'card' }, h(Empty, { icon: '▤', texto: 'Cadastro de Itens restrito ao Administrador.' }));
+  if (itens === null) return h(Carregando, { texto: 'Carregando itens...' });
+
+  const bloqueados = itens.filter(x => x.ativo === false).length;
+  const lista = itens.filter(x => (filtro === '' || (filtro === 'bloqueados') === (x.ativo === false))
+    && casaBuscaCampos(busca, [x.codigo, x.descricao, x.unidade, x.grupo_tributario_tes]));
+  const peso = v => Number(v) > 0 ? Number(v).toLocaleString('pt-BR', { maximumFractionDigits: 3 }) + ' kg' : '—';
+  const exportar = () => downloadXlsx('cadastro_itens', ['Código', 'Descrição', 'Unidade', 'Peso (kg)', 'Grupo tributário', 'Situação', 'Bloqueado em', 'Motivo do bloqueio'],
+    lista.map(x => [x.codigo, x.descricao, x.unidade || '', Number(x.peso_kg) || 0, x.grupo_tributario_tes || '', x.ativo === false ? 'Bloqueado' : 'Ativo',
+      x.bloqueado_em ? fmtData(x.bloqueado_em) : '', x.bloqueio_motivo || '']));
+
+  return h('div', null,
+    h('div', { className: 'page-head' },
+      h('div', null, h('div', { className: 'page-title' }, 'Cadastro de Itens'),
+        h('div', { className: 'page-sub' }, 'Produtos do Meu Cliente · item bloqueado não aparece nas novas escolhas de produto, mas continua no histórico')),
+      h('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap' } },
+        h('button', { className: 'btn btn-secondary', disabled: !lista.length, onClick: exportar }, 'Exportar Excel (.xlsx)'),
+        h('button', { className: 'btn btn-primary', onClick: () => setEditando({ codigo: '', descricao: '', unidade: '', peso: '', grupo: '' }) }, '+ Novo item'))),
+    erro && h('div', { className: 'card', role: 'alert', style: { color: 'var(--danger)' } }, erro),
+    h('div', { className: 'card' },
+      h('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' } },
+        [['', 'Todos', itens.length], ['ativos', 'Ativos', itens.length - bloqueados], ['bloqueados', 'Bloqueados', bloqueados]].map(([v, rot, n]) =>
+          h('button', { key: v || 'todos', className: 'btn btn-sm ' + (filtro === v ? 'btn-primary' : 'btn-secondary'), onClick: () => setFiltro(v) }, rot + ' (' + n + ')')),
+        h('input', { className: 'form-input', style: { flex: '1 1 240px' }, 'aria-label': 'Buscar item', placeholder: 'Buscar por código, descrição, unidade ou grupo tributário', value: busca, onChange: e => setBusca(e.target.value) }))),
+    h('div', { className: 'card' },
+      lista.length === 0 ? h(Empty, { icon: '▤', texto: itens.length ? 'Nenhum item com esses filtros.' : 'Nenhum item cadastrado.' })
+      : h('div', { className: 'table-wrap' }, h('table', null,
+          h('thead', null, h('tr', null, ['Código', 'Descrição', 'Unidade', 'Peso', 'Grupo trib.', 'Situação', ''].map((c, i) => h('th', { key: i }, c)))),
+          h('tbody', null, lista.map(x => h('tr', { key: x.id, style: x.ativo === false ? { opacity: .75 } : null },
+            h('td', { className: 'mono' }, x.codigo),
+            h('td', null, x.descricao),
+            h('td', null, x.unidade || '—'),
+            h('td', { className: 'mono' }, peso(x.peso_kg)),
+            h('td', null, x.grupo_tributario_tes || '—'),
+            h('td', null, x.ativo === false
+              ? h('span', { className: 'badge badge-red', title: [x.bloqueado_em ? 'Bloqueado em ' + fmtData(x.bloqueado_em) : '', x.bloqueio_motivo || ''].filter(Boolean).join(' · ') }, 'Bloqueado')
+              : h('span', { className: 'badge badge-green' }, 'Ativo'),
+              x.ativo === false && x.bloqueio_motivo && h('div', { style: { fontSize: 11, color: 'var(--text-muted)', marginTop: 2 } }, x.bloqueio_motivo)),
+            h('td', { style: { whiteSpace: 'nowrap' } },
+              h('button', { className: 'btn btn-secondary btn-sm', style: { marginRight: 6 }, onClick: () => setEditando({ id: x.id, codigo: x.codigo, descricao: x.descricao || '', unidade: x.unidade || '', peso: x.peso_kg == null ? '' : String(x.peso_kg).replace('.', ','), grupo: x.grupo_tributario_tes || '' }) }, 'Editar'),
+              h('button', { className: 'btn btn-sm ' + (x.ativo === false ? 'btn-secondary' : 'btn-danger'), onClick: () => { setMotivo(''); setBloqueando(x); } }, x.ativo === false ? 'Desbloquear' : 'Bloquear')))))))),
+
+    editando && h(Modal, { titulo: editando.id ? 'Editar item ' + editando.codigo : 'Novo item', onClose: () => { if (!ocupado) setEditando(null); },
+        acoes: [h('button', { key: 'c', className: 'btn btn-secondary', disabled: ocupado, onClick: () => setEditando(null) }, 'Voltar'),
+          h('button', { key: 'o', className: 'btn btn-primary', disabled: ocupado, onClick: salvar }, ocupado ? 'Gravando...' : 'Gravar')] },
+      h('div', { className: 'form-grid' },
+        h(Campo, { label: 'Código', obrigatorio: true },
+          h(Input, { 'aria-label': 'Código do item', value: editando.codigo, disabled: !!editando.id, maxLength: 30, onChange: e => setEditando({ ...editando, codigo: e.target.value }) }),
+          editando.id && h('div', { style: { fontSize: 12, marginTop: 4, color: 'var(--text-muted)' } }, 'O código não pode ser alterado: é a chave das importações e do TOTVS.')),
+        h(Campo, { label: 'Unidade', obrigatorio: true },
+          h('select', { className: 'form-select', 'aria-label': 'Unidade do item', value: editando.unidade, onChange: e => setEditando({ ...editando, unidade: e.target.value }) },
+            h('option', { value: '' }, 'Selecione...'),
+            [...new Set([...ITENS_UNIDADES, editando.unidade].filter(Boolean))].map(u => h('option', { key: u, value: u }, u)))),
+        h(Campo, { label: 'Peso por unidade (kg)' },
+          h(Input, { 'aria-label': 'Peso do item', inputMode: 'decimal', placeholder: '0', value: editando.peso, onChange: e => setEditando({ ...editando, peso: e.target.value }) })),
+        h(Campo, { label: 'Grupo tributário (TES)' },
+          h(Input, { 'aria-label': 'Grupo tributário do item', maxLength: 30, value: editando.grupo, onChange: e => setEditando({ ...editando, grupo: e.target.value.toUpperCase() }) }))),
+      h(Campo, { label: 'Descrição', obrigatorio: true },
+        h(Input, { 'aria-label': 'Descrição do item', maxLength: 200, value: editando.descricao, style: { textTransform: 'uppercase' }, onChange: e => setEditando({ ...editando, descricao: e.target.value }) }))),
+
+    bloqueando && h(Modal, { titulo: (bloqueando.ativo === false ? 'Desbloquear ' : 'Bloquear ') + bloqueando.codigo, sub: bloqueando.descricao,
+        onClose: () => { if (!ocupado) setBloqueando(null); },
+        acoes: [h('button', { key: 'c', className: 'btn btn-secondary', disabled: ocupado, onClick: () => setBloqueando(null) }, 'Voltar'),
+          h('button', { key: 'o', className: 'btn ' + (bloqueando.ativo === false ? 'btn-primary' : 'btn-danger'), disabled: ocupado, onClick: alternarBloqueio },
+            ocupado ? 'Gravando...' : bloqueando.ativo === false ? 'Confirmar desbloqueio' : 'Confirmar bloqueio')] },
+      bloqueando.ativo === false
+        ? h('div', { className: 'page-sub' }, 'O item volta a aparecer nas escolhas de produto de Pedidos, Solicitações e Ação Promocional.')
+        : h(React.Fragment, null,
+            h('div', { className: 'page-sub', style: { marginBottom: 10 } }, 'O item deixa de aparecer nas escolhas de produto de Pedidos, Solicitações e Ação Promocional. Pedidos, solicitações, tabelas de preço e faturamento já gravados não mudam. Pode ser desbloqueado a qualquer momento.'),
+            temAuditoria && h(Campo, { label: 'Motivo do bloqueio (opcional)' },
+              h('textarea', { className: 'form-textarea', rows: 2, 'aria-label': 'Motivo do bloqueio', maxLength: 300, value: motivo, onChange: e => setMotivo(e.target.value) })))));
+}
+
 function PaginaImportacao({ profile }) {
   const toast = useToast();
   const [aba, setAba] = useState('produtos');
@@ -15058,7 +15198,6 @@ function PaginaImportacao({ profile }) {
         unidade: r.unidade || 'PCT',
         peso_kg: r.peso_kg ? Number(String(r.peso_kg).replace(',', '.')) : 0,
         ...(r.grupo_tributario_tes?{grupo_tributario_tes:String(r.grupo_tributario_tes).trim().toUpperCase()}:{}),
-        ativo: true,
       }, { onConflict: 'codigo' });
       if (error) { erros++; msgs.push(r.codigo + ': ' + error.message); } else ok++;
       processados++; atualizarProgresso(processados,rows.length,'Importando produtos...');
@@ -15806,6 +15945,7 @@ function App() {
   else if (paginaAtual === 'relatorio_bonificacoes') conteudo = h(PaginaRelatoriosAdmVendas,{profile,relatorio:'bonificacoes'});
   else if (paginaAtual === 'relatorio_equipamentos') conteudo = h(PaginaRelatoriosAdmVendas,{profile,relatorio:'equipamentos'});
   else if (paginaAtual === 'relatorio_acoes_promocionais') conteudo = h(PaginaRelatoriosAdmVendas,{profile,relatorio:'acoes_promocionais'});
+  else if (paginaAtual === 'cadastro_itens') conteudo = h(PaginaCadastroItens, { profile });
   else if (paginaAtual === 'importacao') conteudo = h(PaginaImportacao, { profile });
   else if (paginaAtual === 'config_modulos') conteudo = h(PaginaConfiguracaoModulos,{onUsuarios:()=>setPagina('administracao')});
   else if (paginaAtual === 'administracao') conteudo = h(PaginaAdmin, { profile });
