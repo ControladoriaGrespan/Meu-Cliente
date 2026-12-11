@@ -685,7 +685,9 @@ function menuForModulo(modulo, papel, papelReal=papel) {
     {id:'clientes',label:'Clientes',icon:'☺'},{id:'solicitacoes',label:'Solicitações',icon:'⚒'},
     {id:'pendencias',label:'Pendências',icon:'⚑'},{id:'fichas',label:'Fichas',icon:'≡'},
     ...(['adm_vendas','gestao_adm_vendas','admin'].includes(papel)?[{id:'logistica_equipamentos',label:'Entregas por Rota de Pão',icon:'⌖'}]:[]),
-    {id:'relatorios_adm_vendas',label:'Relatórios',icon:'▤',filhos:[{id:'relatorio_bonificacoes',label:'Bonificações'},{id:'relatorio_equipamentos',label:'Equipamentos'}]},
+    {id:'relatorios_adm_vendas',label:'Relatórios',icon:'▤',filhos:[{id:'relatorio_bonificacoes',label:'Bonificações'},{id:'relatorio_equipamentos',label:'Equipamentos'},
+      // Relatório de Ação Promocional: por enquanto só o Administrador.
+      ...(papel==='admin'&&papelReal==='admin'?[{id:'relatorio_acoes_promocionais',label:'Ação Promocional'}]:[])]},
     ...(papel==='gestao_adm_vendas'?[{id:'usuarios_gestao',label:'Usuários',icon:'⚙'}]:[])];
   if(modulo==='financeiro') return [{id:'pendencias',label:'Pendências',icon:'⚑'},{id:'analise_viabilidade',label:'Análise de Viabilidade',icon:'▥'},{id:'fichas',label:'Fichas',icon:'≡'}];
   if(modulo==='manutencao') return [...(['manutencao','diretoria','admin'].includes(papelReal)?[{id:'dashboard_manutencao',label:'Dashboard',icon:'◳'}]:[]),{id:'pendencias',label:'Pendências',icon:'⚑'},{id:'entregas_equipamentos',label:'Entregas e Rotas',icon:'⌖'},{id:'cadastro_caminhoes',label:'Cadastro',icon:'▤'}];
@@ -3639,8 +3641,22 @@ function PaginaAtualizacaoCliente({ profile, onSaved, fichaAjuste, onCancel }) {
 // o preço vale no Pedido durante o período e a tela mostra a análise do resultado.
 // Por enquanto liberada somente para o Administrador (regra no banco: mc_acao_promocional_liberada).
 // =====================================================================
-const ACP_STATUS = { em_aprovacao: ['Em aprovação', 'badge-yellow'], aprovada: ['Aprovada', 'badge-green'], reprovada: ['Reprovada', 'badge-red'], cancelada: ['Cancelada', 'badge-gray'] };
-const ACP_CONTRAPARTIDAS = [['aumento_volume', 'Aumento do Volume']];
+// Situação da campanha (calculada no banco): Aprovada = ainda não começou; Iniciada = período começou, sem pedido do produto;
+// Em Execução = já tem pedido no período; Concluída = período terminou (e o estoque final foi informado, quando a contrapartida pede).
+const ACP_STATUS = { em_aprovacao: ['Em aprovação', 'badge-yellow'], aprovada: ['Aprovada', 'badge-green'], iniciada: ['Iniciada', 'badge-blue'],
+  em_execucao: ['Em Execução', 'badge-blue'], concluida: ['Concluída', 'badge-green'], reprovada: ['Reprovada', 'badge-red'], cancelada: ['Cancelada', 'badge-gray'] };
+const ACP_CONTRAPARTIDAS = [['aumento_volume', 'Aumento de Volume'], ['rebaixo_preco', 'Rebaixo de Preço'], ['acao_concorrencia', 'Ação da Concorrência']];
+const acpSituacao = a => a.situacao || a.status;
+const acpContrapartida = v => (ACP_CONTRAPARTIDAS.find(c => c[0] === v) || [])[1] || v;
+const acpNum = v => { const t = String(v == null ? '' : v).trim().replace(',', '.'); const n = Number(t); return t !== '' && Number.isFinite(n) ? n : null; };
+function acpParecer(a) {
+  if (acpSituacao(a) !== 'concluida') return null;
+  return a.efetiva === true ? { texto: 'Efetiva', classe: 'badge-green' } : a.efetiva === false ? { texto: 'Não efetiva', classe: 'badge-red' }
+    : { texto: 'Sem histórico para avaliar', classe: 'badge-gray' };
+}
+const ACP_CRITERIO = { aumento_volume: 'vender no período pelo menos o volume proposto',
+  rebaixo_preco: 'a saída no cliente (estoque inicial + compras − estoque final) superar o giro médio do período',
+  acao_concorrencia: 'o cliente comprar no período pelo menos a média dos 3 meses anteriores' };
 const ACP_DIAS_MES = 30; // base para converter a média mensal no tamanho do período da ação
 function acpHojeISO() { const d = new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); }
 function acpDiaLocalISO(v) {
@@ -3705,6 +3721,7 @@ function analiseAcaoPromocional(a) {
   const temBase = a.volume_atual_mes != null && Number(a.volume_meses_base) > 0;
   const base = temBase ? Number(a.volume_atual_mes) / ACP_DIAS_MES * dias : null;
   const fase = a.status !== 'aprovada' ? null : hoje < a.data_inicio ? 'A iniciar' : hoje > a.data_fim ? 'Encerrada' : 'Em andamento';
+  const parecer = acpParecer(a);
   const fatCompleto = Number(fat.meses_no_periodo) > 0 && Number(fat.meses_importados) >= Number(fat.meses_no_periodo);
   const fatExato = fatCompleto && fat.meses_inteiros === true;
   // Fonte do resultado: faturamento importado quando cobre exatamente o período; senão, pedidos do sistema.
@@ -3714,12 +3731,6 @@ function analiseAcaoPromocional(a) {
   const receitaBase = base != null ? base * Number(a.preco_tabela) : null;
   const empate = receitaBase != null ? receitaBase / Number(a.preco_promocional) : null;
   const esperado = a.volume_esperado != null ? Number(a.volume_esperado) : null;
-  let parecer = null;
-  if (fase === 'Encerrada') {
-    if (receitaBase == null || !(receitaBase > 0)) parecer = { texto: 'Sem histórico para comparar', classe: 'badge-gray' };
-    else if (receita > receitaBase) parecer = { texto: 'Benéfica', classe: 'badge-green' };
-    else parecer = { texto: 'Não benéfica', classe: 'badge-red' };
-  }
   // Ação em andamento: compara com o ritmo anterior só nos dias já decorridos.
   const decorridos = fase === 'Em andamento' ? acpDias(a.data_inicio, hoje) : dias;
   return { dias, decorridos, fase, base, receitaBase, empate, esperado, realizado, receita, fonte, fatCompleto, fatExato,
@@ -3738,7 +3749,7 @@ function FormAcaoPromocional({ onSalvo, onCancelar }) {
   const [produto, setProduto] = useState(null);
   const [ctx, setCtx] = useState(null);
   const [erroCtx, setErroCtx] = useState('');
-  const [f, setF] = useState({ preco: '', inicio: '', fim: '', contrapartida: '', esperado: '', observacoes: '' });
+  const [f, setF] = useState({ preco: '', inicio: '', fim: '', contrapartida: '', esperado: '', estoque: '', giro: '', concorrente: '', precoConc: '', observacoes: '' });
   const [salvando, setSalvando] = useState(false);
   const [modoPreco, setModoPreco] = useState('unidade'); // 'unidade' (caixa/pacote) ou 'kg'
   const set = (k, v) => setF(prev => ({ ...prev, [k]: v }));
@@ -3798,6 +3809,9 @@ function FormAcaoPromocional({ onSalvo, onCancelar }) {
   const esperado = Number(String(f.esperado).replace(',', '.')) || 0;
   const empate = basePeriodo != null && preco > 0 ? basePeriodo * precoTabela / preco : null;
   const emAberto = (ctx && ctx.acoes) || [];
+  const estoque = acpNum(f.estoque), giro = acpNum(f.giro), precoConc = moedaParaNumero(f.precoConc) || 0;
+  const mesesVol = (ctx && ctx.volume_meses) || [];
+  const sufUn = unidade ? ' (' + unidade + ')' : '';
 
   async function salvar() {
     if (!cliente) return toast('Selecione o cliente.', 'error');
@@ -3809,10 +3823,20 @@ function FormAcaoPromocional({ onSalvo, onCancelar }) {
     if (!(dias > 0)) return toast('A data final não pode ser anterior à inicial.', 'error');
     if (f.fim < acpHojeISO()) return toast('O período da ação já terminou.', 'error');
     if (!f.contrapartida) return toast('Selecione a contrapartida.', 'error');
-    if (f.contrapartida === 'aumento_volume' && !(esperado > 0)) return toast('Informe o volume esperado de vendas no período.', 'error');
+    if (f.contrapartida === 'aumento_volume' && !(esperado > 0)) return toast('Informe o volume proposto de vendas no período.', 'error');
+    if (f.contrapartida !== 'aumento_volume' && !(estoque != null && estoque >= 0)) return toast('Informe o estoque do produto no cliente (zero, se não houver).', 'error');
+    if (f.contrapartida === 'rebaixo_preco' && !(giro > 0)) return toast('Informe o giro médio mensal do produto no cliente.', 'error');
+    if (f.contrapartida === 'acao_concorrencia' && !f.concorrente.trim()) return toast('Informe o concorrente.', 'error');
+    if (f.contrapartida === 'acao_concorrencia' && !(precoConc > 0)) return toast('Informe o preço que o concorrente está oferecendo.', 'error');
     setSalvando(true);
     const r = await sb.rpc('mc_criar_acao_promocional', { p_dados: { cliente_id: cliente.id, produto_id: produto.id, preco_promocional: preco,
-      data_inicio: f.inicio, data_fim: f.fim, contrapartida: f.contrapartida, volume_esperado: esperado, observacoes: f.observacoes.trim() || null } });
+      data_inicio: f.inicio, data_fim: f.fim, contrapartida: f.contrapartida,
+      volume_esperado: f.contrapartida === 'aumento_volume' ? esperado : null,
+      estoque_inicial: f.contrapartida !== 'aumento_volume' ? estoque : null,
+      giro_medio: f.contrapartida === 'rebaixo_preco' ? giro : null,
+      concorrente: f.contrapartida === 'acao_concorrencia' ? f.concorrente.trim().toUpperCase() : null,
+      preco_concorrente: f.contrapartida === 'acao_concorrencia' ? precoConc : null,
+      observacoes: f.observacoes.trim() || null } });
     setSalvando(false);
     if (r.error) return toast(/mc_criar_acao_promocional|schema cache/i.test(r.error.message || '')
       ? 'A Ação Promocional ainda não está disponível no banco (migração 20261214_acoes_promocionais.sql).' : r.error.message, 'error');
@@ -3890,23 +3914,44 @@ function FormAcaoPromocional({ onSalvo, onCancelar }) {
           mostraContrapartida && h('div', { style: { marginTop: 18 } },
             h('div', { className: 'section-title' }, 'Contrapartida'),
             h('div', { className: 'form-grid' },
-              h(Campo, { label: 'O que o cliente entrega em troca', obrigatorio: true },
+              h(Campo, { label: 'Contrapartida', obrigatorio: true },
                 h('select', { className: 'form-select', 'aria-label': 'Contrapartida', value: f.contrapartida, onChange: e => set('contrapartida', e.target.value) },
                   h('option', { value: '' }, 'Selecione...'), ACP_CONTRAPARTIDAS.map(([v, l]) => h('option', { key: v, value: v }, l)))),
-              f.contrapartida === 'aumento_volume' && h(Campo, { label: 'Volume esperado no período' + (unidade ? ' (' + unidade + ')' : ''), obrigatorio: true },
+              f.contrapartida === 'aumento_volume' && h(Campo, { label: 'Volume proposto no período, já com o aumento' + sufUn, obrigatorio: true },
                 h(Input, { type: 'number', min: 0, step: 'any', 'aria-label': 'Volume esperado', value: f.esperado, onChange: e => set('esperado', e.target.value) }),
                 esperado > 0 && basePeriodo > 0 && h('div', { style: { fontSize: 12, marginTop: 4, color: 'var(--text-muted)' } },
-                  (esperado >= basePeriodo ? '+' : '') + ((esperado / basePeriodo - 1) * 100).toLocaleString('pt-BR', { maximumFractionDigits: 0 }) + '% sobre o ritmo atual'))),
+                  (esperado >= basePeriodo ? '+' : '') + ((esperado / basePeriodo - 1) * 100).toLocaleString('pt-BR', { maximumFractionDigits: 0 }) + '% sobre o ritmo atual')),
+              f.contrapartida && f.contrapartida !== 'aumento_volume' && h(Campo, { label: (f.contrapartida === 'rebaixo_preco' ? 'Estoque do produto no cliente' : 'Estoque inicial no cliente') + sufUn, obrigatorio: true },
+                h(Input, { type: 'number', min: 0, step: 'any', 'aria-label': 'Estoque inicial', value: f.estoque, onChange: e => set('estoque', e.target.value) })),
+              f.contrapartida === 'rebaixo_preco' && h(Campo, { label: 'Giro médio mensal do produto no cliente' + sufUn, obrigatorio: true },
+                h(Input, { type: 'number', min: 0, step: 'any', 'aria-label': 'Giro médio', value: f.giro, onChange: e => set('giro', e.target.value) }),
+                giro > 0 && estoque != null && h('div', { style: { fontSize: 12, marginTop: 4, color: 'var(--text-muted)' } },
+                  'O estoque atual cobre ' + (estoque / giro * ACP_DIAS_MES).toLocaleString('pt-BR', { maximumFractionDigits: 0 }) + ' dia(s) · giro em ' + dias + ' dia(s): ' + acpQtd(giro / ACP_DIAS_MES * dias, unidade))),
+              f.contrapartida === 'acao_concorrencia' && h(Campo, { label: 'Concorrente', obrigatorio: true },
+                h(Input, { 'aria-label': 'Concorrente', maxLength: 120, value: f.concorrente, style: { textTransform: 'uppercase' }, onChange: e => set('concorrente', e.target.value.toUpperCase()) })),
+              f.contrapartida === 'acao_concorrencia' && h(Campo, { label: 'Preço do concorrente (R$ / ' + (unidade || 'unidade') + ')', obrigatorio: true },
+                h(Input, { value: f.precoConc, inputMode: 'numeric', placeholder: '0,00', 'aria-label': 'Preço do concorrente', onChange: e => set('precoConc', mascaraMoeda(e.target.value)) }),
+                precoConc > 0 && preco > 0 && h('div', { style: { fontSize: 12, marginTop: 4, color: 'var(--text-muted)' } },
+                  preco <= precoConc ? 'O preço promocional fica ' + fmtMoeda(precoConc - preco) + ' abaixo ou igual ao do concorrente.'
+                    : 'O preço promocional ainda fica ' + fmtMoeda(preco - precoConc) + ' acima do concorrente.'))),
             f.contrapartida === 'aumento_volume' && h('div', { style: { marginTop: 10, padding: '10px 14px', border: '1px solid var(--border)', borderRadius: 'var(--radius-sm)', fontSize: 13 } },
               temBase
                 ? h(React.Fragment, null,
-                    h('div', null, 'Volume que o cliente compra hoje: ', h('strong', null, acpQtd(baseMes, unidade) + ' por mês'),
+                    mesesVol.length > 0 && h('div', { 'data-acp': 'meses' }, 'Vendas do produto nos últimos ' + mesesVol.length + ' meses: ',
+                      h('strong', null, mesesVol.map(m => acpMes(m.mes) + ': ' + acpQtd(m.quantidade, unidade)).join(' · '))),
+                    h('div', { style: { marginTop: 4 } }, 'Volume que o cliente compra hoje: ', h('strong', null, acpQtd(baseMes, unidade) + ' por mês'),
                       h('span', { style: { color: 'var(--text-muted)' } }, ' (média do faturamento de ' + acpMes(ctx.volume_mes_inicial) + ' a ' + acpMes(ctx.volume_mes_referencia) + ')')),
                     h('div', { style: { marginTop: 4 } }, 'No ritmo atual, em ' + dias + ' dia(s): ', h('strong', null, acpQtd(basePeriodo, unidade))),
                     empate != null && h('div', { style: { marginTop: 4 } }, 'Para faturar o mesmo que hoje com o preço promocional: ', h('strong', null, acpQtd(empate, unidade)),
                       esperado > 0 && h('span', { style: { color: esperado >= empate ? 'var(--success)' : 'var(--danger)', fontWeight: 600 } },
-                        esperado >= empate ? '  · o volume esperado supera esse mínimo' : '  · o volume esperado fica abaixo desse mínimo')))
-                : h('span', { style: { color: 'var(--text-muted)' } }, 'Não há faturamento importado para calcular o volume atual deste cliente.'))),
+                        esperado >= empate ? '  · o volume proposto supera esse mínimo' : '  · o volume proposto fica abaixo desse mínimo')))
+                : h('span', { style: { color: 'var(--text-muted)' } }, 'Não há faturamento importado para calcular o volume atual deste cliente.')),
+            f.contrapartida && f.contrapartida !== 'aumento_volume' && h('div', { 'data-acp': 'info', style: { marginTop: 10, padding: '10px 14px', border: '1px solid var(--border)', borderRadius: 'var(--radius-sm)', fontSize: 13 } },
+              h('div', null, 'Preço atual do produto para este cliente: ', h('strong', null, fmtMoeda(precoTabela) + (unidade ? ' / ' + unidade : '')),
+                ' · preço da ação: ', h('strong', null, fmtMoeda(preco) + (unidade ? ' / ' + unidade : ''))),
+              temBase && h('div', { style: { marginTop: 4 } }, 'Compra média do cliente: ', h('strong', null, acpQtd(baseMes, unidade) + ' por mês'),
+                h('span', { style: { color: 'var(--text-muted)' } }, ' (faturamento de ' + acpMes(ctx.volume_mes_inicial) + ' a ' + acpMes(ctx.volume_mes_referencia) + ')')),
+              h('div', { style: { marginTop: 4, color: 'var(--text-muted)' } }, 'Ao fim da ação (' + fmtData(f.fim) + ') será pedido o estoque final do produto no cliente; a campanha só é concluída depois disso.'))),
 
           mostraContrapartida && h('div', { style: { marginTop: 14 } },
             h(Campo, { label: 'Observações' },
@@ -3915,6 +3960,143 @@ function FormAcaoPromocional({ onSalvo, onCancelar }) {
     h('div', { style: { marginTop: 16, display: 'flex', gap: 8, flexWrap: 'wrap' } },
       h('button', { className: 'btn btn-primary', disabled: salvando || !mostraContrapartida, onClick: salvar }, salvando ? 'Enviando...' : 'Enviar para aprovação'),
       h('button', { type: 'button', className: 'btn btn-secondary', disabled: salvando, onClick: onCancelar }, 'Cancelar')));
+}
+
+// Linhas da análise por campanha, usadas no relatório e na exportação.
+function acpResultado(a) {
+  const p = acpParecer(a);
+  return p ? p.texto : a.aguarda_estoque_final ? 'Aguardando estoque final' : '—';
+}
+function acpPct(n, d) { return d > 0 ? (n / d * 100).toLocaleString('pt-BR', { maximumFractionDigits: 0 }) + '%' : '—'; }
+// Ranking de ações efetivas: só entram as ações concluídas.
+function acpRanking(acoes, chave) {
+  const mapa = new Map();
+  acoes.filter(a => acpSituacao(a) === 'concluida').forEach(a => {
+    const k = chave(a) || '—';
+    const x = mapa.get(k) || { nome: k, concluidas: 0, efetivas: 0 };
+    x.concluidas++; if (a.efetiva === true) x.efetivas++;
+    mapa.set(k, x);
+  });
+  return [...mapa.values()].sort((x, y) => y.efetivas - x.efetivas || y.efetivas / y.concluidas - x.efetivas / x.concluidas || x.nome.localeCompare(y.nome, 'pt-BR'));
+}
+const ACP_RANKINGS = [['Vendedor', a => a.vendedor], ['Supervisor', a => a.supervisor],
+  ['Cliente', a => identificacaoCliente(a.cliente || {})], ['Contrapartida', a => acpContrapartida(a.contrapartida)]];
+function TabelaRankingAcp({ titulo, linhas, limite }) {
+  return h('div', { style: { flex: '1 1 260px', minWidth: 0 } },
+    h('div', { className: 'sub-title' }, 'Por ' + titulo.toLowerCase()),
+    h('div', { className: 'table-wrap' }, h('table', null,
+      h('thead', null, h('tr', null, ['#', titulo, 'Efetivas', 'Concluídas', '%'].map(c => h('th', { key: c }, c)))),
+      h('tbody', null, linhas.slice(0, limite || 5).map((x, i) => h('tr', { key: x.nome },
+        h('td', { className: 'mono' }, i + 1), h('td', null, x.nome), h('td', { className: 'mono strong' }, x.efetivas),
+        h('td', { className: 'mono' }, x.concluidas), h('td', { className: 'mono' }, acpPct(x.efetivas, x.concluidas))))))));
+}
+
+// Card dos dashboards. Por enquanto só o Administrador vê (mesma liberação da Ação Promocional).
+function CardAcoesPromocionaisDash({ profile, visao }) {
+  const [acoes, setAcoes] = useState(null);
+  const liberado = profile && profile.papel === 'admin' && (!visao || visao === 'admin');
+  useEffect(() => {
+    if (!liberado) return;
+    let ativo = true;
+    sb.rpc('mc_listar_acoes_promocionais').then(r => { if (ativo) setAcoes(r.error ? [] : (r.data || [])); });
+    return () => { ativo = false; };
+  }, [liberado]);
+  if (!liberado || !acoes) return null;
+  const conta = st => acoes.filter(a => acpSituacao(a) === st).length;
+  const concl = acoes.filter(a => acpSituacao(a) === 'concluida'), efet = concl.filter(a => a.efetiva === true).length;
+  return h('div', { className: 'card', style: { marginTop: 18 }, 'data-card': 'acoes-promocionais' },
+    h('div', { className: 'section-title' }, 'Ação Promocional'),
+    h('div', { className: 'kpi-grid' },
+      h(Kpi, { icon: '…', cor: 'warning', valor: conta('em_aprovacao'), label: 'Em aprovação' }),
+      h(Kpi, { icon: '✓', cor: 'success', valor: conta('aprovada'), label: 'Aprovadas (a iniciar)' }),
+      h(Kpi, { icon: '▶', cor: 'info', valor: conta('iniciada'), label: 'Iniciadas' }),
+      h(Kpi, { icon: '⚙', cor: 'info', valor: conta('em_execucao'), label: 'Em execução' }),
+      h(Kpi, { icon: '■', cor: 'accent', valor: concl.length, label: 'Concluídas' }),
+      h(Kpi, { icon: '★', cor: 'success', valor: efet + (concl.length ? ' (' + acpPct(efet, concl.length) + ')' : ''), label: 'Efetivas' })),
+    h('div', { className: 'sub-title', style: { marginTop: 14 } }, 'Ranking de ações efetivas'),
+    concl.length === 0 ? h('div', { className: 'page-sub' }, 'Ainda não há ações concluídas para ranquear.')
+      : h('div', { style: { display: 'flex', gap: 16, flexWrap: 'wrap' } },
+          ACP_RANKINGS.map(([t, fn]) => h(TabelaRankingAcp, { key: t, titulo: t, linhas: acpRanking(acoes, fn) }))));
+}
+
+// Relatório da Administração de Vendas: análise de cada campanha, com exportação para Excel.
+function RelatorioAcoesPromocionais({ profile }) {
+  const [acoes, setAcoes] = useState(null);
+  const [erro, setErro] = useState('');
+  const [fl, setFl] = useState({ situacao: '', contrapartida: '', de: '', ate: '', busca: '' });
+  const set = (k, v) => setFl(prev => ({ ...prev, [k]: v }));
+  useEffect(() => {
+    if (profile.papel !== 'admin') return;
+    sb.rpc('mc_listar_acoes_promocionais').then(r => {
+      if (r.error) { setErro(r.error.message); setAcoes([]); } else setAcoes(r.data || []);
+    });
+  }, [profile.id]);
+  if (profile.papel !== 'admin') return h('div', { className: 'card' }, h(Empty, { icon: '％', texto: 'Relatório de Ação Promocional liberado somente para o Administrador por enquanto.' }));
+  if (acoes === null) return h(Carregando, { texto: 'Carregando ações promocionais...' });
+  const lista = acoes.filter(a => (!fl.situacao || acpSituacao(a) === fl.situacao) && (!fl.contrapartida || a.contrapartida === fl.contrapartida)
+    && (!fl.de || a.data_fim >= fl.de) && (!fl.ate || a.data_inicio <= fl.ate)
+    && casaBuscaCampos(fl.busca, [a.codigo, a.cliente && a.cliente.razao_social, a.cliente && a.cliente.nome_fantasia, a.cliente && a.cliente.codigo_totvs,
+      a.produto && a.produto.codigo, a.produto && a.produto.descricao, a.vendedor, a.supervisor, a.concorrente]));
+  const concl = lista.filter(a => acpSituacao(a) === 'concluida'), efet = concl.filter(a => a.efetiva === true).length;
+  const un = a => a.unidade || (a.produto && a.produto.unidade) || '';
+  const n = v => v == null ? '' : Number(v);
+  const exportar = () => downloadXlsx('relatorio_acoes_promocionais',
+    ['Código', 'Situação', 'Resultado', 'Contrapartida', 'Cód. cliente', 'Cliente', 'Vendedor', 'Supervisor', 'Cód. produto', 'Produto', 'Unidade',
+      'Início', 'Fim', 'Dias', 'Preço de tabela', 'Preço promocional', 'Rebaixo %', 'Média mensal antes', 'Volume no ritmo anterior', 'Volume proposto',
+      'Vendido no período', 'Valor vendido', 'Fonte do vendido', 'Atingimento do proposto %', 'Estoque inicial', 'Giro médio mensal', 'Giro no período',
+      'Estoque final', 'Saída no cliente', 'Concorrente', 'Preço do concorrente', 'Solicitante', 'Solicitada em', 'Observações'],
+    lista.map(a => [a.codigo, (ACP_STATUS[acpSituacao(a)] || [acpSituacao(a)])[0], acpResultado(a), acpContrapartida(a.contrapartida),
+      (a.cliente && a.cliente.codigo_totvs) || '', (a.cliente && a.cliente.razao_social) || '', a.vendedor || '', a.supervisor || '',
+      (a.produto && a.produto.codigo) || '', (a.produto && a.produto.descricao) || '', un(a), fmtData(a.data_inicio), fmtData(a.data_fim), n(a.dias),
+      n(a.preco_tabela), n(a.preco_promocional), Math.round((1 - Number(a.preco_promocional) / Number(a.preco_tabela)) * 1000) / 10,
+      n(a.volume_atual_mes), n(a.base_periodo), n(a.volume_esperado), n(a.vendido), n(a.valor_vendido), a.fonte === 'faturamento' ? 'Faturamento importado' : 'Pedidos do sistema',
+      Number(a.volume_esperado) > 0 ? Math.round(Number(a.vendido) / Number(a.volume_esperado) * 1000) / 10 : '',
+      n(a.estoque_inicial), n(a.giro_medio), n(a.giro_periodo), n(a.estoque_final), n(a.saida_cliente), a.concorrente || '', n(a.preco_concorrente),
+      a.solicitante || '', fmtData(a.created_at), a.observacoes || '']));
+  return h('div', null,
+    h('div', { className: 'page-head' },
+      h('div', null, h('div', { className: 'page-title' }, 'Relatório de Ação Promocional'),
+        h('div', { className: 'page-sub' }, 'Análise de cada campanha: o que foi proposto, o que foi vendido e se a ação foi efetiva')),
+      h('button', { className: 'btn btn-primary', disabled: !lista.length, onClick: exportar }, 'Exportar Excel (.xlsx)')),
+    erro && h('div', { className: 'card', role: 'alert', style: { color: 'var(--danger)' } }, erro),
+    h('div', { className: 'card' }, h('div', { className: 'form-grid' },
+      h(Campo, { label: 'Situação' }, h('select', { className: 'form-select', 'aria-label': 'Situação', value: fl.situacao, onChange: e => set('situacao', e.target.value) },
+        h('option', { value: '' }, 'Todas'), Object.keys(ACP_STATUS).map(k => h('option', { key: k, value: k }, ACP_STATUS[k][0])))),
+      h(Campo, { label: 'Contrapartida' }, h('select', { className: 'form-select', 'aria-label': 'Filtro de contrapartida', value: fl.contrapartida, onChange: e => set('contrapartida', e.target.value) },
+        h('option', { value: '' }, 'Todas'), ACP_CONTRAPARTIDAS.map(([v, l]) => h('option', { key: v, value: v }, l)))),
+      h(Campo, { label: 'Período da ação — de' }, h(Input, { type: 'date', value: fl.de, onChange: e => set('de', e.target.value) })),
+      h(Campo, { label: 'até' }, h(Input, { type: 'date', value: fl.ate, onChange: e => set('ate', e.target.value) })),
+      h(Campo, { label: 'Buscar' }, h('input', { className: 'form-input', 'aria-label': 'Buscar no relatório', placeholder: 'Código, cliente, produto, vendedor, concorrente', value: fl.busca, onChange: e => set('busca', e.target.value) })))),
+    h('div', { className: 'kpi-grid' },
+      h(Kpi, { icon: '％', cor: 'accent', valor: lista.length, label: 'Campanhas no filtro' }),
+      h(Kpi, { icon: '■', cor: 'info', valor: concl.length, label: 'Concluídas' }),
+      h(Kpi, { icon: '★', cor: 'success', valor: efet, label: 'Efetivas' }),
+      h(Kpi, { icon: '◔', cor: 'warning', valor: acpPct(efet, concl.length), label: 'Efetividade das concluídas' })),
+    h('div', { className: 'card' },
+      lista.length === 0 ? h(Empty, { icon: '％', texto: acoes.length ? 'Nenhuma campanha com esses filtros.' : 'Nenhuma ação promocional cadastrada.' })
+      : h('div', { className: 'table-wrap' }, h('table', null,
+          h('thead', null, h('tr', null, ['Código', 'Cliente', 'Produto', 'Contrapartida', 'Período', 'Preço', 'Proposto / referência', 'Vendido', 'Estoque no cliente', 'Situação', 'Resultado'].map(c => h('th', { key: c }, c)))),
+          h('tbody', null, lista.map(a => {
+            const st = ACP_STATUS[acpSituacao(a)] || [acpSituacao(a), 'badge-gray'], p = acpParecer(a), u = un(a);
+            return h('tr', { key: a.id },
+              h('td', { className: 'mono' }, a.codigo),
+              h('td', null, identificacaoCliente(a.cliente || {}), h('div', { style: { fontSize: 11, color: 'var(--text-muted)' } }, [a.vendedor, a.supervisor].filter(Boolean).join(' · '))),
+              h('td', null, ((a.produto && a.produto.codigo) || '') + ' — ' + ((a.produto && a.produto.descricao) || '')),
+              h('td', null, acpContrapartida(a.contrapartida), a.concorrente && h('div', { style: { fontSize: 11, color: 'var(--text-muted)' } }, a.concorrente + ' · ' + fmtMoeda(a.preco_concorrente))),
+              h('td', { className: 'mono' }, fmtData(a.data_inicio) + ' a ' + fmtData(a.data_fim)),
+              h('td', { className: 'mono' }, fmtMoeda(a.preco_tabela) + ' → ' + fmtMoeda(a.preco_promocional)),
+              h('td', { className: 'mono' }, a.contrapartida === 'aumento_volume' ? 'Proposto ' + acpQtd(a.volume_esperado, u)
+                : a.contrapartida === 'rebaixo_preco' ? 'Giro ' + acpQtd(a.giro_periodo, u) : 'Ritmo anterior ' + acpQtd(a.base_periodo, u)),
+              h('td', { className: 'mono' }, acpQtd(a.vendido, u), h('div', { style: { fontSize: 11, color: 'var(--text-muted)' } }, fmtMoeda(a.valor_vendido))),
+              h('td', { className: 'mono' }, a.contrapartida === 'aumento_volume' ? '—'
+                : acpQtd(a.estoque_inicial, u) + ' → ' + (a.estoque_final != null ? acpQtd(a.estoque_final, u) : '?')
+                  + (a.saida_cliente != null ? ' · saída ' + acpQtd(a.saida_cliente, u) : '')),
+              h('td', null, h('span', { className: 'badge ' + st[1] }, st[0])),
+              h('td', null, p ? h('span', { className: 'badge ' + p.classe }, p.texto) : a.aguarda_estoque_final ? h('span', { className: 'badge badge-yellow' }, 'Aguardando estoque final') : '—'));
+          })))),
+      h('div', { className: 'page-sub', style: { marginTop: 10 } },
+        'Efetiva — Aumento de Volume: vendeu no período pelo menos o volume proposto. Rebaixo de Preço: a saída no cliente (estoque inicial + compras − estoque final) superou o giro médio do período. '
+        + 'Ação da Concorrência: o cliente comprou no período pelo menos a média dos 3 meses anteriores. O vendido vem do faturamento importado quando a ação cobre meses inteiros já importados; senão, dos pedidos do sistema.')));
 }
 
 function PaginaAcoesPromocionais({ profile }) {
@@ -3927,6 +4109,7 @@ function PaginaAcoesPromocionais({ profile }) {
   const [aberta, setAberta] = useState(null);
   const [decidindo, setDecidindo] = useState(null); // { acao, ap, status }
   const [cancelando, setCancelando] = useState(null);
+  const [estocando, setEstocando] = useState(null); // ação que está recebendo o estoque final
   const [texto, setTexto] = useState('');
   const [ocupado, setOcupado] = useState(false);
 
@@ -3962,19 +4145,31 @@ function PaginaAcoesPromocionais({ profile }) {
     limparCacheAcoesPromocionais(); setCancelando(null); setTexto(''); carregar();
   }
 
+  async function gravarEstoqueFinal() {
+    const v = acpNum(texto);
+    if (!(v != null && v >= 0)) return toast('Informe o estoque final (zero, se não houver).', 'error');
+    setOcupado(true);
+    const r = await sb.rpc('mc_informar_estoque_final_acao_promocional', { p_acao: estocando.id, p_estoque: v });
+    setOcupado(false);
+    if (r.error) return toast(/mc_informar_estoque_final|schema cache/i.test(r.error.message || '')
+      ? 'O estoque final ainda não está disponível no banco (migração 20261216_acoes_promocionais_contrapartidas.sql).' : r.error.message, 'error');
+    toast('Estoque final gravado.', 'success');
+    setEstocando(null); setTexto(''); carregar();
+  }
+
   if (profile.papel !== 'admin') return h('div', { className: 'card' }, h(Empty, { icon: '％', texto: 'Ação Promocional liberada somente para o Administrador por enquanto.' }));
 
-  const lista = (acoes || []).filter(a => (!filtro || a.status === filtro)
+  const lista = (acoes || []).filter(a => (!filtro || acpSituacao(a) === filtro)
     && casaBuscaCampos(busca, [a.codigo, a.cliente && a.cliente.razao_social, a.cliente && a.cliente.nome_fantasia, a.cliente && a.cliente.codigo_totvs,
       a.produto && a.produto.codigo, a.produto && a.produto.descricao, a.solicitante]));
-  const conta = st => (acoes || []).filter(a => a.status === st).length;
+  const conta = st => (acoes || []).filter(a => acpSituacao(a) === st).length;
   const linha = (rotulo, valor, destaque) => h('tr', null, h('td', null, rotulo), h('td', { className: 'mono' + (destaque ? ' strong' : '') }, valor));
 
   return h('div', null,
     h('div', { className: 'page-head' },
       h('div', null,
         h('div', { className: 'page-title' }, 'Ação Promocional'),
-        h('div', { className: 'page-sub' }, 'Rebaixo de preço por cliente, produto e período, com aprovação e análise do resultado')),
+        h('div', { className: 'page-sub' }, 'Preço promocional por cliente, produto e período, com contrapartida, aprovação e análise do resultado')),
       !criando && h('button', { className: 'btn btn-primary', onClick: () => setCriando(true) }, '+ Nova ação')),
 
     criando && h(FormAcaoPromocional, { onSalvo: () => { setCriando(false); carregar(); }, onCancelar: () => setCriando(false) }),
@@ -3989,7 +4184,8 @@ function PaginaAcoesPromocionais({ profile }) {
     acoes === null ? h('div', { className: 'card' }, h(Carregando, { texto: 'Carregando ações promocionais...' }))
     : lista.length === 0 ? h('div', { className: 'card' }, h(Empty, { icon: '％', texto: (acoes || []).length ? 'Nenhuma ação encontrada com esses filtros.' : 'Nenhuma ação promocional cadastrada.' }))
     : lista.map(a => {
-        const st = ACP_STATUS[a.status] || [a.status, 'badge-gray'], an = analiseAcaoPromocional(a), un = a.unidade || (a.produto && a.produto.unidade) || '';
+        const sit = acpSituacao(a), st = ACP_STATUS[sit] || [sit, 'badge-gray'], an = analiseAcaoPromocional(a), un = a.unidade || (a.produto && a.produto.unidade) || '';
+        const pedeEstoque = a.contrapartida !== 'aumento_volume', podeEstoque = pedeEstoque && a.status === 'aprovada' && acpHojeISO() >= a.data_fim;
         const pend = (a.aprovacoes || []).find(x => x.status === 'pendente');
         const expandida = aberta === a.id;
         return h('div', { className: 'card', key: a.id },
@@ -4001,18 +4197,23 @@ function PaginaAcoesPromocionais({ profile }) {
                 (un ? ' / ' + un : '') + ' (−' + ((1 - Number(a.preco_promocional) / Number(a.preco_tabela)) * 100).toLocaleString('pt-BR', { maximumFractionDigits: 1 }) + '%)'
                 + ' · ' + fmtData(a.data_inicio) + ' a ' + fmtData(a.data_fim) + ' (' + an.dias + ' dia(s))'),
               h('div', { style: { fontSize: 12, color: 'var(--text-muted)', marginTop: 2 } }, 'Solicitada por ' + (a.solicitante || '—') + ' em ' + fmtData(a.created_at)
-                + ' · Contrapartida: ' + ((ACP_CONTRAPARTIDAS.find(c => c[0] === a.contrapartida) || [])[1] || a.contrapartida)
-                + (a.volume_esperado != null ? ' · esperado ' + acpQtd(a.volume_esperado, un) : ''))),
+                + ' · Contrapartida: ' + acpContrapartida(a.contrapartida)
+                + (a.volume_esperado != null ? ' · proposto ' + acpQtd(a.volume_esperado, un) : '')
+                + (a.concorrente ? ' · ' + a.concorrente + ' a ' + fmtMoeda(a.preco_concorrente) : '')
+                + (a.estoque_inicial != null ? ' · estoque inicial ' + acpQtd(a.estoque_inicial, un) : '')
+                + (a.giro_medio != null ? ' · giro ' + acpQtd(a.giro_medio, un) + '/mês' : ''))),
             h('div', { style: { display: 'flex', gap: 6, alignItems: 'flex-start', flexWrap: 'wrap' } },
               h('span', { className: 'badge ' + st[1] }, st[0]),
               pend && h('span', { className: 'badge badge-blue' }, 'Na vez: ' + (ROLE_LABELS[pend.etapa] || pend.etapa)),
-              an.fase && h('span', { className: 'badge ' + (an.fase === 'Em andamento' ? 'badge-blue' : 'badge-gray') }, an.fase),
+              a.aguarda_estoque_final && h('span', { className: 'badge badge-yellow' }, 'Aguardando estoque final'),
               an.parecer && h('span', { className: 'badge ' + an.parecer.classe }, an.parecer.texto))),
           h('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 12 } },
             h('button', { className: 'btn btn-secondary btn-sm', onClick: () => setAberta(expandida ? null : a.id) }, expandida ? 'Fechar detalhes' : 'Aprovação e análise'),
             pend && h('button', { className: 'btn btn-primary btn-sm', onClick: () => { setTexto(''); setDecidindo({ acao: a, ap: pend, status: 'aprovado' }); } }, 'Aprovar como ' + (ROLE_LABELS[pend.etapa] || pend.etapa)),
             pend && h('button', { className: 'btn btn-danger btn-sm', onClick: () => { setTexto(''); setDecidindo({ acao: a, ap: pend, status: 'reprovado' }); } }, 'Reprovar'),
-            ['em_aprovacao', 'aprovada'].includes(a.status) && h('button', { className: 'btn btn-secondary btn-sm', onClick: () => { setTexto(''); setCancelando(a); } },
+            podeEstoque && h('button', { className: 'btn ' + (a.estoque_final == null ? 'btn-primary' : 'btn-secondary') + ' btn-sm',
+              onClick: () => { setTexto(a.estoque_final == null ? '' : String(a.estoque_final).replace('.', ',')); setEstocando(a); } }, a.estoque_final == null ? 'Informar estoque final' : 'Corrigir estoque final'),
+            ['em_aprovacao', 'aprovada'].includes(a.status) && sit !== 'concluida' && h('button', { className: 'btn btn-secondary btn-sm', onClick: () => { setTexto(''); setCancelando(a); } },
               a.status === 'aprovada' ? 'Encerrar ação' : 'Cancelar')),
 
           expandida && h('div', { style: { marginTop: 14 } },
@@ -4034,20 +4235,27 @@ function PaginaAcoesPromocionais({ profile }) {
                 linha('Volume antes da ação', a.volume_atual_mes != null && Number(a.volume_meses_base) > 0
                   ? acpQtd(a.volume_atual_mes, un) + ' por mês (média de ' + a.volume_meses_base + ' mês(es) até ' + acpMes(a.volume_mes_referencia) + ')' : 'Sem faturamento importado na data da solicitação'),
                 linha('No ritmo anterior, em ' + an.dias + ' dia(s)', an.base != null ? acpQtd(an.base, un) + ' · ' + fmtMoeda(an.receitaBase) + ' a preço de tabela' : '—'),
-                linha('Volume esperado (contrapartida)', acpQtd(an.esperado, un)),
+                a.contrapartida === 'aumento_volume' && linha('Volume proposto (contrapartida)', acpQtd(an.esperado, un)),
+                a.contrapartida === 'acao_concorrencia' && linha('Concorrente', (a.concorrente || '—') + ' · ' + fmtMoeda(a.preco_concorrente) + (un ? ' / ' + un : '')
+                  + (Number(a.preco_promocional) <= Number(a.preco_concorrente) ? ' (preço da ação igual ou abaixo)' : ' (preço da ação ainda acima)')),
+                pedeEstoque && linha('Estoque inicial no cliente', acpQtd(a.estoque_inicial, un)),
+                a.contrapartida === 'rebaixo_preco' && linha('Giro médio informado', acpQtd(a.giro_medio, un) + ' por mês · ' + acpQtd(a.giro_periodo, un) + ' em ' + an.dias + ' dia(s)'),
+                pedeEstoque && linha('Estoque final no cliente', a.estoque_final != null ? acpQtd(a.estoque_final, un) + (a.estoque_final_em ? ' · informado em ' + fmtData(a.estoque_final_em) : '')
+                  : acpHojeISO() >= a.data_fim ? 'Pendente — informe para concluir a campanha' : 'A informar no fim da ação'),
+                pedeEstoque && linha('Saída no cliente (estoque inicial + compras − estoque final)', a.saida_cliente != null ? acpQtd(a.saida_cliente, un) : '—', a.contrapartida === 'rebaixo_preco'),
                 linha('Volume mínimo para faturar o mesmo', an.empate != null ? acpQtd(an.empate, un) : '—'),
                 linha('Vendido — pedidos do sistema', acpQtd((a.pedidos || {}).quantidade, un) + ' · ' + fmtMoeda((a.pedidos || {}).valor) + ' · ' + ((a.pedidos || {}).pedidos || 0) + ' pedido(s)'
                   + (Number((a.pedidos || {}).quantidade) > 0 ? ' · ' + acpQtd((a.pedidos || {}).quantidade_preco_acao, un) + ' no preço da ação' : ''), an.fonte === 'pedidos'),
                 linha('Vendido — faturamento importado', !an.fatCompleto ? 'Mês(es) do período ainda não importado(s)'
                   : acpQtd((a.faturamento || {}).quantidade, un) + ' · ' + fmtMoeda((a.faturamento || {}).valor) + (an.fatExato ? '' : ' · mês inteiro (a ação não cobre o mês todo)'), an.fonte === 'faturamento'),
-                linha('Atingimento do volume esperado', an.atingimento != null ? (an.atingimento * 100).toLocaleString('pt-BR', { maximumFractionDigits: 0 }) + '%' : '—'),
+                a.contrapartida === 'aumento_volume' && linha('Atingimento do volume proposto', an.atingimento != null ? (an.atingimento * 100).toLocaleString('pt-BR', { maximumFractionDigits: 0 }) + '%' : '—'),
                 linha('Faturamento na ação × ritmo anterior' + (an.fase === 'Em andamento' ? ' (' + an.decorridos + ' de ' + an.dias + ' dias)' : ''), an.variacao != null ? (an.variacao >= 0 ? '+' : '−') + fmtMoeda(Math.abs(an.variacao)).replace('-', '') : '—', true)))),
             h('div', { className: 'page-sub', style: { marginTop: 8 } },
               (an.fase === 'Encerrada' ? 'Resultado apurado pelo ' : an.fase ? 'Parcial até hoje, pelo ' : 'Números pelo ')
               + (an.fonte === 'faturamento' ? 'faturamento importado' : 'que foi lançado em pedidos do sistema') + '. '
               + 'A comparação é de faturamento (preço × volume); não considera custo nem margem do produto.'
-              + (an.parecer ? ' Parecer: ' + an.parecer.texto + (an.parecer.texto === 'Benéfica' ? ' — faturou mais do que faturaria no ritmo anterior a preço de tabela.'
-                  : an.parecer.texto === 'Não benéfica' ? ' — faturou igual ou menos do que faturaria no ritmo anterior a preço de tabela.' : '.') : ''))));
+              + ' A ação é efetiva se ' + (ACP_CRITERIO[a.contrapartida] || '—') + '.'
+              + (an.parecer ? ' Resultado: ' + an.parecer.texto + '.' : ''))));
       }),
 
     decidindo && h(Modal, { titulo: (decidindo.status === 'aprovado' ? 'Aprovar' : 'Reprovar') + ' ' + decidindo.acao.codigo, sub: 'Etapa: ' + (ROLE_LABELS[decidindo.ap.etapa] || decidindo.ap.etapa) + ' · ' + identificacaoCliente(decidindo.acao.cliente || {}),
@@ -4056,6 +4264,14 @@ function PaginaAcoesPromocionais({ profile }) {
           h('button', { key: 'o', className: 'btn ' + (decidindo.status === 'aprovado' ? 'btn-primary' : 'btn-danger'), disabled: ocupado, onClick: decidir }, ocupado ? 'Gravando...' : decidindo.status === 'aprovado' ? 'Confirmar aprovação' : 'Confirmar reprovação')] },
       h(Campo, { label: decidindo.status === 'aprovado' ? 'Observação (opcional)' : 'Motivo da reprovação', obrigatorio: decidindo.status !== 'aprovado' },
         h('textarea', { className: 'form-textarea', rows: 3, 'aria-label': 'Observação da decisão', value: texto, onChange: e => setTexto(e.target.value) }))),
+
+    estocando && h(Modal, { titulo: 'Estoque final · ' + estocando.codigo, sub: identificacaoCliente(estocando.cliente || {}) + ' · ' + ((estocando.produto && estocando.produto.descricao) || ''),
+        onClose: () => { if (!ocupado) setEstocando(null); },
+        acoes: [h('button', { key: 'c', className: 'btn btn-secondary', disabled: ocupado, onClick: () => setEstocando(null) }, 'Voltar'),
+          h('button', { key: 'o', className: 'btn btn-primary', disabled: ocupado, onClick: gravarEstoqueFinal }, ocupado ? 'Gravando...' : 'Gravar estoque final')] },
+      h(Campo, { label: 'Estoque do produto no cliente ao fim da ação' + ((estocando.unidade || '') ? ' (' + estocando.unidade + ')' : ''), obrigatorio: true },
+        h(Input, { type: 'text', inputMode: 'decimal', 'aria-label': 'Estoque final', value: texto, onChange: e => setTexto(e.target.value) })),
+      h('div', { className: 'page-sub', style: { marginTop: 8 } }, 'Estoque inicial informado: ' + acpQtd(estocando.estoque_inicial, estocando.unidade) + '. Com o estoque final a campanha passa a Concluída e o resultado é apurado.')),
 
     cancelando && h(Modal, { titulo: (cancelando.status === 'aprovada' ? 'Encerrar ' : 'Cancelar ') + cancelando.codigo, sub: 'O preço promocional deixa de valer no Pedido. Esta decisão não pode ser desfeita.',
         onClose: () => { if (!ocupado) setCancelando(null); },
@@ -8671,7 +8887,8 @@ function PaginaRelatoriosAdmVendas({profile,relatorio,onAbrir}){
   if(!['adm_vendas','gestao_adm_vendas','admin'].includes(profile.papel))return h('div',{className:'card'},'Acesso restrito à Administração de Vendas.');
   if(relatorio==='bonificacoes')return h(RelatorioBonificacoes);
   if(relatorio==='equipamentos')return h(RelatorioEquipamentos);
-  const relatorios=[{id:'relatorio_bonificacoes',titulo:'Bonificações',descricao:'Resumo por cliente, produto e mês e toda a movimentação das solicitações (abertura, aprovações, reprovações, pedido e conclusão), em Excel.'},
+  if(relatorio==='acoes_promocionais')return h(RelatorioAcoesPromocionais,{profile});
+  const relatorios=[...(profile.papel==='admin'?[{id:'relatorio_acoes_promocionais',titulo:'Ação Promocional',descricao:'Análise de cada campanha: contrapartida, volume proposto, vendido, estoque no cliente e se a ação foi efetiva, com exportação em Excel.'}]:[]),{id:'relatorio_bonificacoes',titulo:'Bonificações',descricao:'Resumo por cliente, produto e mês e toda a movimentação das solicitações (abertura, aprovações, reprovações, pedido e conclusão), em Excel.'},
     {id:'relatorio_equipamentos',titulo:'Equipamentos',descricao:'Movimentação de equipamentos (aumento, troca, retirada e envio a cliente novo) com os motivos, os itens, a entrega e o histórico de aprovação, em Excel.'}];
   return h('div',null,
     h('div',{className:'page-head'},h('div',null,h('div',{className:'page-title'},'Relatórios'),
@@ -15560,9 +15777,9 @@ function App() {
     onProfileUpdated: p => setProfile(p)
   });
   else if (paginaAtual === 'dashboard') conteudo = (modulo==='vendas'||modulo==='administracao_vendas')
-    ? h(DashboardComercialV38,{profile,visao,modulo})
+    ? h(React.Fragment,null,h(DashboardComercialV38,{profile,visao,modulo}),h(CardAcoesPromocionaisDash,{profile,visao}))
     : h(PaginaDashboard,{profile,visao,ehPreview,modulo});
-  else if (paginaAtual === 'dashboard_admin') conteudo = h(PaginaDashboardAdmin,{profile});
+  else if (paginaAtual === 'dashboard_admin') conteudo = h(React.Fragment,null,h(PaginaDashboardAdmin,{profile}),h(CardAcoesPromocionaisDash,{profile}));
   else if (paginaAtual === 'gamificacao') conteudo = profile.papel==='admin'?h(PaginaGamificacaoComercial,{profile}):h('div',{className:'empty-state'},'Acesso restrito ao administrador.');
   else if (paginaAtual === 'emissao') conteudo = h(PaginaEmissao, { profile, onSaved: () => setPagina('solicitacoes') });
   else if (paginaAtual === 'atualizacao_cliente') conteudo = h(PaginaAtualizacaoCliente, { profile, onSaved: () => setPagina('solicitacoes') });
@@ -15588,6 +15805,7 @@ function App() {
   else if (paginaAtual === 'relatorios_adm_vendas') conteudo = h(PaginaRelatoriosAdmVendas,{profile,onAbrir:setPagina});
   else if (paginaAtual === 'relatorio_bonificacoes') conteudo = h(PaginaRelatoriosAdmVendas,{profile,relatorio:'bonificacoes'});
   else if (paginaAtual === 'relatorio_equipamentos') conteudo = h(PaginaRelatoriosAdmVendas,{profile,relatorio:'equipamentos'});
+  else if (paginaAtual === 'relatorio_acoes_promocionais') conteudo = h(PaginaRelatoriosAdmVendas,{profile,relatorio:'acoes_promocionais'});
   else if (paginaAtual === 'importacao') conteudo = h(PaginaImportacao, { profile });
   else if (paginaAtual === 'config_modulos') conteudo = h(PaginaConfiguracaoModulos,{onUsuarios:()=>setPagina('administracao')});
   else if (paginaAtual === 'administracao') conteudo = h(PaginaAdmin, { profile });
