@@ -11433,6 +11433,8 @@ function ClientesVisitaTecnica({profile,visao}){
         onClick:()=>carregarHistorico(cliente,historico.pagina+1)},'Carregar mais atendimentos')));
 }
 
+// Ausências da equipe técnica (tabela vt_ausencias): aparecem na agenda para o dia não ficar em branco.
+const VT_MOTIVOS_AUSENCIA={ferias:'Férias',banco:'Banco',atestado:'Atestado',outros:'Outros'};
 function PaginaVisitasTecnicas({ profile, visao }) {
   const toast=useToast();
   const papelVisao=profile.papel==='admin'&&visao&&visao!=='admin'?visao:profile.papel;
@@ -11455,6 +11457,9 @@ function PaginaVisitasTecnicas({ profile, visao }) {
   const [erroConsultaGPS,setErroConsultaGPS]=useState('');
   const [agendasSemana,setAgendasSemana]=useState([]);
   const [agendasParaAprovar,setAgendasParaAprovar]=useState([]);
+  const [ausencias,setAusencias]=useState([]);
+  const [formAusencia,setFormAusencia]=useState(null);
+  const [listaAusencias,setListaAusencias]=useState([]);
   const [substituicoes,setSubstituicoes]=useState([]);
   const [acompanhaLider,setAcompanhaLider]=useState(false);
   const [participantes,setParticipantes]=useState([]);
@@ -11765,6 +11770,8 @@ function PaginaVisitasTecnicas({ profile, visao }) {
       }
       setSubstituicoes(subs.map(v=>({...v,clientes:v.clientes||porVisita.get(v.id)||null,cliente_original:porVisita.get(v.substitui_visita_id)||null})));
     }
+    const rau=await sb.from('vt_ausencias').select('*').is('cancelado_em',null).lte('data_inicio',dias[6].iso).gte('data_fim',dias[0].iso).limit(5000);
+    if(rau.error){console.warn('Ausências da equipe técnica indisponíveis:',rau.error.message);setAusencias([]);}else setAusencias(rau.data||[]);
     if(rm.error)toast('Vínculos comerciais: '+rm.error.message,'error');else setVinculosTerritorio(rm.data||[]);
     if(re.error)toast('Aprovações de exceção: '+re.error.message,'error');else setExcecoes(re.data||[]);
     if(rd.error)console.warn('Vínculo duplo exige migração v2:',rd.error.message);else setDuplosLider(rd.data||[]);
@@ -11969,6 +11976,42 @@ function PaginaVisitasTecnicas({ profile, visao }) {
   const statusAgenda=id=>agendasSemana.find(a=>a.tecnico_id===id);
   const rotuloAgenda=s=>({rascunho:'Criada',pendente:'Enviada p/ Aprovação',aprovada:'Aprovada',devolvida:'Solicitado correção'}[s]||'Não criada');
   const hojeISO=dataISO(new Date());
+  const rotuloAusencia=a=>a?(a.motivo==='outros'?(a.descricao||'Outros'):(VT_MOTIVOS_AUSENCIA[a.motivo]||a.motivo)):'';
+  const ausenciaNoDia=(id,iso)=>ausencias.find(a=>a.usuario_id===id&&a.data_inicio<=iso&&a.data_fim>=iso);
+  const dataBR=iso=>String(iso||'').split('-').reverse().join('/');
+  async function carregarListaAusencias(){
+    const r=await sb.from('vt_ausencias').select('*').is('cancelado_em',null).gte('data_fim',hojeISO).order('data_inicio').limit(2000);
+    if(r.error){setListaAusencias([]);return toast('Ausências: '+r.error.message,'error');}
+    setListaAusencias(r.data||[]);
+  }
+  function abrirAusencias(){
+    if(!podeAgendar)return;
+    setFormAusencia({usuario_id:'',data_inicio:hojeISO,data_fim:hojeISO,motivo:'',descricao:''});carregarListaAusencias();
+  }
+  async function salvarAusencia(){
+    const f=formAusencia;if(!f||salvando||!podeAgendar)return;
+    if(!f.usuario_id)return toast('Selecione o colaborador.','error');
+    if(!f.data_inicio||!f.data_fim)return toast('Informe o período (De e Até).','error');
+    if(f.data_fim<f.data_inicio)return toast('A data final não pode ser anterior à inicial.','error');
+    if(!f.motivo)return toast('Selecione o motivo.','error');
+    if(f.motivo==='outros'&&!f.descricao.trim())return toast('Descreva o motivo.','error');
+    setSalvando(true);
+    const {data,error}=await sb.rpc('vt_registrar_ausencia',{p_usuario:f.usuario_id,p_inicio:f.data_inicio,p_fim:f.data_fim,
+      p_motivo:f.motivo,p_descricao:f.motivo==='outros'?f.descricao.trim():null});
+    setSalvando(false);
+    if(error)return toast('Ausência não registrada: '+error.message,'error');
+    const n=Number(data?.visitas_no_periodo||0);
+    toast('Ausência registrada.'+(n?' Atenção: há '+n+' visita(s) agendada(s) para o colaborador nesse período.':''),n?'info':'success');
+    setFormAusencia(x=>x&&({...x,usuario_id:'',motivo:'',descricao:''}));carregarListaAusencias();carregar();
+  }
+  async function cancelarAusencia(a){
+    if(!podeAgendar||salvando||!window.confirm('Retirar esta ausência da agenda?'))return;
+    setSalvando(true);
+    const {error}=await sb.rpc('vt_cancelar_ausencia',{p_ausencia:a.id});
+    setSalvando(false);
+    if(error)return toast('Ausência não retirada: '+error.message,'error');
+    toast('Ausência retirada.','success');carregarListaAusencias();carregar();
+  }
   const podeEditarVisita=v=>!!(lider&&!emPreview&&v&&!v.substitui_visita_id&&v.data_visita>=hojeISO&&v.status==='agendada'&&!v.checkin_em&&!v.checkout_em&&agendasSemana.some(a=>a.id===v.agenda_semana_id&&a.lider_id===profile.id&&a.origem_papel==='lider_tec_panificacao'));
   const podeCancelarAtendimento=v=>!!(lider&&!emPreview&&v?.status==='agendada'&&!v.checkin_em&&!v.checkout_em&&
     agendasSemana.some(a=>a.id===v.agenda_semana_id&&a.lider_id===profile.id&&a.origem_papel==='lider_tec_panificacao'));
@@ -12168,6 +12211,7 @@ function PaginaVisitasTecnicas({ profile, visao }) {
     h('div',{className:'page-head'},
       h('div',null,h('div',{className:'page-title'},'Visita Técnica'),h('div',{className:'page-sub'},'Agenda semanal · Check-in e checkout · Qualidade')),
       podeCheckinRapido&&h('button',{className:'btn btn-secondary',style:{marginRight:8},onClick:abrirCheckinRapido},'✓ Check-in agora'),
+      podeAgendar&&h('button',{className:'btn btn-secondary',style:{marginRight:8},onClick:abrirAusencias},'Ausências'),
       podeAgendar&&h('button',{className:'btn btn-primary',onClick:()=>{setAlertaAgenda('');setTipoAtendimento('producao');setRepetirVisitas(false);setDataFimVisitas(dias[0].iso);setForm({cliente_id:'',tecnico_id:'',data_visita:dias[0].iso,hora_inicio:'08:00',hora_fim:'10:00',objetivo:'',observacoes:''});}},'+ Agendar visita')),
     tecnico&&!emPreview&&pedidoPendente(pedidoDoTecnico)&&h('div',{className:'card',style:{marginBottom:14}},
       h('div',{className:'section-title'},'Localização solicitada'),
@@ -12307,7 +12351,7 @@ function PaginaVisitasTecnicas({ profile, visao }) {
       (()=> {
         const atual=new Date(agora);
         const dataHoje=dataISO(atual);
-        const paleta={agendada:{bg:'#fff2bd',fg:'#654900'},atrasada:{bg:'#ffd5d5',fg:'#8a1616'},ultrapassada:{bg:'#ffd5d5',fg:'#8a1616'},checkin:{bg:'#d2f5db',fg:'#155b2d'},concluida:{bg:'#c5ead2',fg:'#155b2d'},cancelada:{bg:'#ffdbad',fg:'#803705'},deslocamento:{bg:'#e8d7ff',fg:'#5e2a94'}};
+        const paleta={agendada:{bg:'#fff2bd',fg:'#654900'},atrasada:{bg:'#ffd5d5',fg:'#8a1616'},ultrapassada:{bg:'#ffd5d5',fg:'#8a1616'},checkin:{bg:'#d2f5db',fg:'#155b2d'},concluida:{bg:'#c5ead2',fg:'#155b2d'},cancelada:{bg:'#ffdbad',fg:'#803705'},deslocamento:{bg:'#e8d7ff',fg:'#5e2a94'},ausencia:{bg:'#d5e1e8',fg:'#2f4654'}};
         const equipe=tecnicosFiltro.filter(u=>!filtroTecnico||u.id===filtroTecnico).filter(u=>!tecnico||u.id===profile.id);
         const selecionado=tecnicoAgenda||((tecnico||filtroTecnico)?equipe[0]?.id:'');
         const montarAgenda=id=>{
@@ -12320,7 +12364,7 @@ function PaginaVisitasTecnicas({ profile, visao }) {
         };
         const celula=(texto,estilo,acao)=>h('div',{style:{...estilo,boxSizing:'border-box',border:'1px solid rgba(0,0,0,.06)',borderRadius:5,padding:5,overflow:'hidden'},onClick:undefined},texto);
         const legenda=h('div',{style:{display:'flex',gap:14,flexWrap:'wrap',marginBottom:14,fontSize:12}},
-          [...Object.entries(nomes).map(([k,nome])=>[nome,k]),['Deslocamento','deslocamento']].map(([nome,k])=>h('span',{key:k,style:{display:'flex',alignItems:'center',gap:5}},
+          [...Object.entries(nomes).map(([k,nome])=>[nome,k]),['Deslocamento','deslocamento'],['Ausência','ausencia']].map(([nome,k])=>h('span',{key:k,style:{display:'flex',alignItems:'center',gap:5}},
             h('span',{style:{background:paleta[k].bg,width:13,height:13,borderRadius:3,border:'1px solid #ccc'}}),nome)));
         if(!selecionado){
           return h('div',null,h('b',null,'Agenda geral da equipe'),h('p',{style:{fontSize:12,color:'var(--muted)',marginBottom:12}},'Clique no técnico para abrir a agenda detalhada. Cada quadrado mostra visitas e tempo total previsto.'),legenda,
@@ -12334,13 +12378,17 @@ function PaginaVisitasTecnicas({ profile, visao }) {
                   agenda.map((lista,i)=>{
                     const minutos=lista.filter(v=>v.status!=='cancelada').reduce((acc,v)=>acc+Number(v.duracao_min||120),0);
                     const estados=lista.map(statusVisita);
+                    const aus=ausenciaNoDia(u.id,dias[i].iso);
                     const ordem=['ultrapassada','atrasada','checkin','agendada','concluida','cancelada'];
                     const corDoDia=ordem.find(estado=>estados.includes(estado));
                     const contagens=new Map();
                     lista.forEach((visita,indice)=>rotulosVisita(visita,estados[indice])
                       .forEach(estado=>contagens.set(estado,(contagens.get(estado)||0)+1)));
-                    return h('button',{key:dias[i].iso,style:{background:paleta[corDoDia]?.bg||'#f5f6f8',border:'1px solid #e2e5e9',borderRadius:7,minHeight:69,cursor:'pointer',fontSize:12,color:'#263043'},onClick:()=>setTecnicoAgenda(u.id)},
-                      h('b',null,lista.length+' visita(s)'),h('div',null,'Agenda: '+rotuloAgenda(statusAgenda(u.id)?.status)),horariosAgenda(statusAgenda(u.id)),h('div',null,Math.floor(minutos/60)+'h'+String(minutos%60).padStart(2,'0')+' previstas'),
+                    return h('button',{key:dias[i].iso,style:{background:paleta[corDoDia]?.bg||(aus?paleta.ausencia.bg:'#f5f6f8'),border:'1px solid #e2e5e9',borderRadius:7,minHeight:69,cursor:'pointer',fontSize:12,color:'#263043'},onClick:()=>setTecnicoAgenda(u.id)},
+                      aus&&h('div',{'data-vt':'ausencia',title:'Ausência de '+dataBR(aus.data_inicio)+' a '+dataBR(aus.data_fim),style:{fontWeight:700,color:paleta.ausencia.fg}},rotuloAusencia(aus)),
+                      // Dia de ausência sem visita mostra só o motivo.
+                      !(aus&&!lista.length)&&h(React.Fragment,null,
+                      h('b',null,lista.length+' visita(s)'),h('div',null,'Agenda: '+rotuloAgenda(statusAgenda(u.id)?.status)),horariosAgenda(statusAgenda(u.id)),h('div',null,Math.floor(minutos/60)+'h'+String(minutos%60).padStart(2,'0')+' previstas')),
                       ordem.filter(estado=>contagens.has(estado)).map(estado=>h('div',{key:estado,style:{fontWeight:700,color:paleta[estado].fg}},
                         (lista.length>1?contagens.get(estado)+' · ':'')+nomes[estado])));
                   }));
@@ -12400,13 +12448,51 @@ function PaginaVisitasTecnicas({ profile, visao }) {
                   sub:rotulo+' · '+(v.tipo_atendimento==='treinamento'?'Treinamento':'Produção'),visita:v});
               });
               posicionarAtendimentos(blocos);
+              const ausDia=ausenciaNoDia(selecionado,d.iso);
               return h('div',{key:d.iso,style:{height:totalAltura,position:'relative',borderRight:'1px solid #ddd',background:'repeating-linear-gradient(to bottom,transparent 0px,transparent '+(alturaSlot-1)+'px,#e9e9e9 '+(alturaSlot-1)+'px,#e9e9e9 '+alturaSlot+'px)'}},
                 Array.from({length:(horaFim-horaInicio)/30},(_,i)=>h('button',{key:i,title:'Agendar '+formatMin(horaInicio+i*30),disabled:!podeAgendar,onClick:()=>abrirAgendamento(selecionado,d.iso,formatMin(horaInicio+i*30)),style:{position:'absolute',top:i*alturaSlot,left:0,width:'100%',height:alturaSlot,border:0,background:'transparent',cursor:podeAgendar?'pointer':'default'}})),
+                ausDia&&h('div',{'data-vt':'ausencia',style:{position:'absolute',top:0,left:0,right:0,bottom:0,background:'rgba(96,125,139,.16)',pointerEvents:'none',zIndex:0,display:'flex',justifyContent:'center',alignItems:'flex-start',paddingTop:8}},
+                  h('span',{style:{background:paleta.ausencia.bg,color:paleta.ausencia.fg,fontWeight:700,fontSize:12,borderRadius:6,padding:'4px 10px',border:'1px solid rgba(0,0,0,.1)',textAlign:'center'}},rotuloAusencia(ausDia))),
                 blocos.filter(b=>b.fim>horaInicio&&b.inicio<horaFim).map((b,i)=>h('div',{key:b.visita?.id||i,title:b.visita?[b.titulo,b.fantasia,b.sub].filter(Boolean).join(' · '):undefined,onClick:b.visita?()=>setVisitaAberta(b.visita):undefined,role:b.visita?'button':undefined,tabIndex:b.visita?0:undefined,onKeyDown:b.visita?e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();setVisitaAberta(b.visita);}}:undefined,style:{position:'absolute',top:Math.max(0,(b.inicio-horaInicio)/30*alturaSlot),height:Math.max(26,(Math.min(horaFim,b.fim)-Math.max(horaInicio,b.inicio))/30*alturaSlot-3),left:b.colunas>1?'calc('+100*b.coluna/b.colunas+'% + 2px)':3,right:b.colunas>1?'calc('+100*(b.colunas-b.coluna-1)/b.colunas+'% + 2px)':3,background:paleta[b.tipo].bg,color:paleta[b.tipo].fg,borderRadius:6,padding:6,boxSizing:'border-box',overflow:'auto',fontSize:11,zIndex:b.visita?1:0,cursor:b.visita?'pointer':'default',border:'1px solid rgba(0,0,0,.08)'}},
                   h('b',null,b.titulo),b.fantasia&&h('div',null,b.fantasia),h('div',null,b.sub),b.visita&&h('div',{style:{fontWeight:700}},substituicaoPendente(b.visita)?'Substituição aguardando aprovação':rotulosVisita(b.visita,b.tipo).map(estado=>nomes[estado]).join(' · ')),b.visita?.lider_acompanha&&h('div',null,'Líder acompanha'),
                   b.visita&&b.visita.checkin_em&&h('div',null,'Check-in: '+new Date(b.visita.checkin_em).toLocaleTimeString('pt-BR',{hour:'2-digit',minute:'2-digit'})),
                   b.visita&&h('div',{style:{fontSize:10,marginTop:7,opacity:.75}},'Clique para ver detalhes'))));
             })));
+      })()),
+    formAusencia&&h(Modal,{titulo:'Ausências da equipe',sub:'Férias, banco, atestado ou outro motivo · o período aparece na agenda do colaborador',largo:true,
+        onClose:()=>{if(!salvando)setFormAusencia(null);},
+        acoes:[h('button',{key:'f',className:'btn btn-secondary',disabled:salvando,onClick:()=>setFormAusencia(null)},'Fechar'),
+          h('button',{key:'s',className:'btn btn-primary',disabled:salvando,onClick:salvarAusencia},salvando?'Gravando...':'Registrar ausência')]},
+      h('div',{className:'form-grid'},
+        h(Campo,{label:'Colaborador',obrigatorio:true},
+          h('select',{className:'form-select','aria-label':'Colaborador ausente',value:formAusencia.usuario_id,onChange:e=>setFormAusencia({...formAusencia,usuario_id:e.target.value})},
+            h('option',{value:''},'Selecione...'),
+            [...equipeParticipantes].sort((a,b)=>a.nome.localeCompare(b.nome,'pt-BR')).map(u=>h('option',{key:u.id,value:u.id},u.nome)))),
+        h(Campo,{label:'Motivo',obrigatorio:true},
+          h('select',{className:'form-select','aria-label':'Motivo da ausência',value:formAusencia.motivo,onChange:e=>setFormAusencia({...formAusencia,motivo:e.target.value})},
+            h('option',{value:''},'Selecione...'),
+            Object.entries(VT_MOTIVOS_AUSENCIA).map(([k,rot])=>h('option',{key:k,value:k},rot)))),
+        h(Campo,{label:'De',obrigatorio:true},
+          h('input',{type:'date',className:'form-input','aria-label':'Ausência de',value:formAusencia.data_inicio,
+            onChange:e=>setFormAusencia({...formAusencia,data_inicio:e.target.value,data_fim:formAusencia.data_fim<e.target.value?e.target.value:formAusencia.data_fim})})),
+        h(Campo,{label:'Até',obrigatorio:true},
+          h('input',{type:'date',className:'form-input','aria-label':'Ausência até',min:formAusencia.data_inicio||undefined,value:formAusencia.data_fim,
+            onChange:e=>setFormAusencia({...formAusencia,data_fim:e.target.value})}))),
+      formAusencia.motivo==='outros'&&h(Campo,{label:'Qual o motivo?',obrigatorio:true},
+        h('input',{className:'form-input','aria-label':'Descrição do motivo',maxLength:120,value:formAusencia.descricao,onChange:e=>setFormAusencia({...formAusencia,descricao:e.target.value})})),
+      h('div',{className:'section-title',style:{marginTop:16}},'Ausências em aberto'),
+      (()=>{
+        const ids=new Set(equipeParticipantes.map(u=>u.id));
+        const linhas=listaAusencias.filter(a=>ids.has(a.usuario_id));
+        if(!linhas.length)return h('p',{style:{fontSize:12,color:'var(--text-muted)'}},'Nenhuma ausência em andamento ou futura para a sua equipe.');
+        return h('div',{className:'table-wrap'},h('table',null,
+          h('thead',null,h('tr',null,['Colaborador','De','Até','Motivo',''].map((c,i)=>h('th',{key:i},c)))),
+          h('tbody',null,linhas.map(a=>h('tr',{key:a.id},
+            h('td',null,usuariosPorId[a.usuario_id]?.nome||'—'),
+            h('td',{className:'mono'},dataBR(a.data_inicio)),
+            h('td',{className:'mono'},dataBR(a.data_fim)),
+            h('td',null,rotuloAusencia(a)),
+            h('td',null,h('button',{className:'btn btn-secondary btn-sm',disabled:salvando,onClick:()=>cancelarAusencia(a)},'Retirar')))))));
       })()),
     visitaAberta&&h(Modal,{titulo:'Atendimento técnico',largo:true,onClose:()=>setVisitaAberta(null),acoes:[h('button',{className:'btn btn-secondary',onClick:()=>setVisitaAberta(null)},'Fechar')]},
       h('div',{style:{display:'grid',gap:12}},
