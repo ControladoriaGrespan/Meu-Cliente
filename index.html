@@ -4503,8 +4503,7 @@ function PopupOrigemAprovacao({ origem, onClose }) {
       tipo==='programacao' && linhaInfo('Entrega',d.equipamento_entrega),
       tipo==='programacao' && linhaInfo('Patrimônio coleta',d.patrimonio_coleta),
       tipo==='programacao' && linhaInfo('Patrimônio entrega',d.patrimonio_entrega),
-      tipo==='programacao' && linhaInfo('Endereço',[d.endereco_rua,d.endereco_numero,d.endereco_bairro,d.endereco_cidade,d.endereco_estado,d.endereco_cep].filter(Boolean).join(', ')),
-      tipo==='programacao' && linhaInfo('Data prevista',d.data_prevista ? fmtData(d.data_prevista) : null)
+      tipo==='programacao' && linhaInfo('Endereço',[d.endereco_rua,d.endereco_numero,d.endereco_bairro,d.endereco_cidade,d.endereco_estado,d.endereco_cep].filter(Boolean).join(', '))
     ),
     ehTroca && detalhado && blocoItens('Itens a retirar',itensEquip.filter(i=>i.movimento==='coletar')),
     ehTroca && detalhado && blocoItens('Itens a entregar',itensEquip.filter(i=>i.movimento==='entregar')),
@@ -4571,7 +4570,6 @@ function PaginaPendencias({ profile, visao, ehPreview, onChanged }) {
     toast('Entrega desmembrada. A nova entrega está em Pendente para ser programada.','success');
     setDesmembramento(null);carregar();
   }
-  const [dataLiberacao,setDataLiberacao]=useState('');
   const [rotasProg,setRotasProg]=useState([]);
   const [itensProg,setItensProg]=useState([]);
   const [demandasProg,setDemandasProg]=useState([]);
@@ -4831,7 +4829,7 @@ function PaginaPendencias({ profile, visao, ehPreview, onChanged }) {
         const ref=a.cliente||{};
         const cliente=(ref.codigo_totvs?ref.codigo_totvs+' — ':'')+(ref.razao_social||'Cliente');
         const titulo=r?(r.codigo||r.nome||'Rota'):'Programação de rota';
-        const data=(r&&r.data_rota)||(d&&d.data_prevista)||null;
+        const data=(r&&r.data_rota)||null;
         const sup=(usuariosProg||[]).find(u=>u&&String(u.id)===String(a.supervisor_id));
 
         return h('div',{className:'card',key:'fila_sup_'+a.id,style:{cursor:'pointer'},onClick:()=>setOrigemAprovacao({tipo:'programacao',dados:d,rota:r,cliente:ref})},
@@ -5362,7 +5360,7 @@ function PaginaPendencias({ profile, visao, ehPreview, onChanged }) {
   function labelStatusOp(st){
     return st==='ag_rota'?'Ag. Rota':st==='roteirizada'?'Roteirizado':st==='programada'?'Agendada':st==='concluida'?'Concluído':st==='cancelada'?'Cancelada':'Pendente';
   }
-  function abrirDemandaFila(d){setDemandaAberta(d);setDataLiberacao(d.data_prevista||'');}
+  function abrirDemandaFila(d){setDemandaAberta(d);}
   // "Não informado", "S/N" e "--" são marcadores de endereço em branco.
   const enderecoVazio=v=>{const t=String(v||'').trim();return !t||/^(n[aã]o informado|s\/n|--)$/i.test(t);};
   const demandaSemEndereco=d=>!!d&&d.status!=='concluida'&&enderecoVazio(d.endereco_rua);
@@ -5393,12 +5391,11 @@ function PaginaPendencias({ profile, visao, ehPreview, onChanged }) {
   }
   async function liberarParaRota(){
     const d=demandaAberta;if(!d)return;
-    if(!dataLiberacao)return toast('Informe a data prevista.','error');
     const {error}=await sb.from('entregas_equipamentos').update({
-      status:'ag_rota',data_prevista:dataLiberacao,programada_em:new Date().toISOString()
+      status:'ag_rota',programada_em:new Date().toISOString()
     }).eq('id',d.id).eq('status','pendente');
     if(error)return toast(error.message,'error');
-    setDemandaAberta(null);setDataLiberacao('');setSubStatusManut('ag_rota');
+    setDemandaAberta(null);setSubStatusManut('ag_rota');
     toast('Demanda liberada. Monte a rota em Entregas e Rotas para enviar a data ao Supervisor.','success');carregar();
   }
   async function concluirDemanda(d){
@@ -5654,7 +5651,7 @@ function PaginaPendencias({ profile, visao, ehPreview, onChanged }) {
               h('div',{style:{marginBottom:12,fontSize:13}},h('strong',null,'Situação geral: '+geral),' · '+concluidas+' de '+partes.length+' entrega(s) concluída(s)'),
               ...partes.map(pt=>h('div',{key:pt.id,style:{marginBottom:14}},
                 h('div',{className:'section-title'},'Entrega '+pt.parte+' — '+(ROTULO_STATUS_ENTREGA[pt.status]||pt.status)+
-                  (pt.rota?' · Rota '+(pt.rota.codigo||pt.rota.nome||'')+(pt.rota.data_rota?' de '+fmtData(pt.rota.data_rota):''):pt.data_prevista?' · Previsão '+fmtData(pt.data_prevista):'')+
+                  (pt.rota?' · Rota '+(pt.rota.codigo||pt.rota.nome||'')+(pt.rota.data_rota?' de '+fmtData(pt.rota.data_rota):''):'')+
                   (pt.concluida_em?' · Concluída em '+fmtData(pt.concluida_em):'')+(pt.id===x.d.id?' (esta)':'')),
                 pt.itens.length?tabelaItens(pt.itens,false):h('div',{className:'page-sub'},'Sem itens individualizados.')))));
     })(),
@@ -5663,9 +5660,9 @@ function PaginaPendencias({ profile, visao, ehPreview, onChanged }) {
       demandaAberta && h(Modal,{
         titulo:(tipoOperacional(demandaAberta)==='troca'?'Programar troca':tipoOperacional(demandaAberta)==='retirada'?'Programar retirada':'Programar envio'),
         sub:((demandaAberta._ref&&demandaAberta._ref.codigo_totvs)?demandaAberta._ref.codigo_totvs+' — ':'')+nomeComFantasia(demandaAberta._ref),
-        largo:true,onClose:()=>{setDemandaAberta(null);setDataLiberacao('');},
+        largo:true,onClose:()=>setDemandaAberta(null),
         acoes:[
-          h('button',{key:'c',className:'btn btn-secondary',onClick:()=>{setDemandaAberta(null);setDataLiberacao('');}},'Cancelar'),
+          h('button',{key:'c',className:'btn btn-secondary',onClick:()=>setDemandaAberta(null)},'Cancelar'),
           h('button',{key:'l',className:'btn btn-primary',onClick:liberarParaRota},'Liberar para rota')
         ]
       },
@@ -5675,9 +5672,7 @@ function PaginaPendencias({ profile, visao, ehPreview, onChanged }) {
           tipoOperacional(demandaAberta)==='troca'&&linhaInfo('Retirar',(demandaAberta.equipamento_coleta||'—')+(demandaAberta.patrimonio_coleta?' · Patrimônio '+demandaAberta.patrimonio_coleta:'')),
           tipoOperacional(demandaAberta)==='troca'&&linhaInfo('Entregar',(demandaAberta.equipamento_entrega||'—')+(demandaAberta.patrimonio_entrega?' · Patrimônio '+demandaAberta.patrimonio_entrega:'')),
           linhaInfo('Endereço',[demandaAberta.endereco_rua,demandaAberta.endereco_numero,demandaAberta.endereco_bairro,demandaAberta.endereco_cidade,demandaAberta.endereco_estado,demandaAberta.endereco_cep].filter(Boolean).join(', ')||'—')),
-        h('div',{className:'form-grid',style:{marginTop:14}},
-          h(Campo,{label:'Data prevista',obrigatorio:true},h(Input,{type:'date',value:dataLiberacao,onChange:e=>setDataLiberacao(e.target.value)}))),
-        h('div',{className:'page-sub',style:{marginTop:8}},'Ao liberar, a demanda sai de Pendente e vai para Ag. Rota. Ela só ficará Roteirizada quando for vinculada a uma rota.')
+        h('div',{className:'page-sub',style:{marginTop:8}},'Ao liberar, a demanda sai de Pendente e vai para Ag. Rota. Ela só ficará Roteirizada quando for vinculada a uma rota. A data é definida na montagem da rota, em Entregas e Rotas.')
       ),
 
       h('div',{style:{display:'flex',gap:8,flexWrap:'wrap',marginBottom:12}},
@@ -5751,9 +5746,9 @@ function PaginaPendencias({ profile, visao, ehPreview, onChanged }) {
                       subManut==='troca'&&linhaInfo('Retirar',(d.equipamento_coleta||'—')+(d.patrimonio_coleta?' · Patrimônio '+d.patrimonio_coleta:'')),
                       subManut==='troca'&&linhaInfo('Entregar',(d.equipamento_entrega||'—')+(d.patrimonio_entrega?' · Patrimônio '+d.patrimonio_entrega:'')),
                       linhaInfo('Endereço',[d.endereco_rua,d.endereco_numero,d.endereco_bairro,d.endereco_cidade,d.endereco_estado,d.endereco_cep].filter(Boolean).join(', ')||'—'),
-                      d.data_prevista&&linhaInfo('Data prevista',fmtData(d.data_prevista))),
+                      subManut==='manutencao'&&d.data_prevista&&linhaInfo('Data prevista',fmtData(d.data_prevista))),
                     h('div',{style:{display:'flex',gap:8,flexWrap:'wrap',marginTop:12}},
-                      d.status==='pendente'&&subManut!=='manutencao'&&h('button',{className:'btn btn-primary btn-sm',onClick:e=>{e.stopPropagation();abrirDemandaFila(d);}},'Programar / Liberar para rota'),
+                      d.status==='pendente'&&subManut!=='manutencao'&&h('button',{className:'btn btn-primary btn-sm',onClick:e=>{e.stopPropagation();abrirDemandaFila(d);}},'Liberar para rota'),
                       d.status!=='concluida'&&!ehPreview&&h('button',{className:'btn btn-secondary btn-sm',onClick:e=>{e.stopPropagation();abrirEnderecoDemanda(d);}},demandaSemEndereco(d)?'Informar endereço':'Editar endereço'),
                       subManut!=='manutencao'&&['pendente','ag_rota'].includes(d.status)&&h('button',{className:'btn btn-secondary btn-sm',onClick:e=>{e.stopPropagation();abrirDesmembramento(d,'desmembrar');}},'Desmembrar entrega'),
                       subManut!=='manutencao'&&grupoDaDemanda(d).length>1&&h('button',{className:'btn btn-secondary btn-sm',onClick:e=>{e.stopPropagation();abrirDesmembramento(d,'situacao');}},'Itens e situação'),
@@ -8431,10 +8426,10 @@ function DetalheDemandaManutencao({demanda,podeVerFicha,onClose}){
     h('div',{style:{marginTop:14}},h('div',{className:'section-title'},'Entregas'),
       (d.entregas||[]).length
         ? h('div',{className:'table-wrap'},h('table',{className:'data-table'},
-            h('thead',null,h('tr',null,['Situação','Rota','Data prevista','Programada em','Concluída em','Observação'].map(c=>h('th',{key:c},c)))),
+            h('thead',null,h('tr',null,['Situação','Rota','Programada em','Concluída em','Observação'].map(c=>h('th',{key:c},c)))),
             h('tbody',null,d.entregas.map((e,i)=>h('tr',{key:i},
               h('td',null,STATUS_DASH_MANUTENCAO[e.status]||e.status),h('td',{className:'mono'},e.rota||'—'),
-              h('td',{className:'mono'},quando(e.data_prevista)),h('td',{className:'mono'},quando(e.programada_em)),
+              h('td',{className:'mono'},quando(e.programada_em)),
               h('td',{className:'mono'},quando(e.concluida_em)),h('td',{style:{whiteSpace:'normal',minWidth:160}},e.observacao||'—'))))))
         : h('div',{className:'page-sub'},'Aprovada, ainda sem entrega criada.')),
     h('div',{className:'page-sub',style:{marginTop:12}},'Consulta apenas. Nada é alterado ao fechar esta janela.'));
@@ -10159,7 +10154,7 @@ function PaginaEntregasEquipamentos({profile}) {
   const nomeCaminhaoDaRota=r=>{const c=caminhoes.find(c=>c.id===r.caminhao_equipamentos_id);return c?rotuloCaminhao(c):'—';};
   const nomeRotaComercial=r=>rotasComerciais.find(c=>c.id===r.rota_comercial_id)?.nome;
   const [fCidade,setFCidade]=useState(''),[fCliente,setFCliente]=useState(''),[fStatus,setFStatus]=useState('');
-  const [aberta,setAberta]=useState(null),[detalheDemanda,setDetalheDemanda]=useState(null),[dataProgramacao,setDataProgramacao]=useState(''),[comodatoItens,setComodatoItens]=useState([]),[comodatoRegistro,setComodatoRegistro]=useState(null),[salvandoComodato,setSalvandoComodato]=useState(false),[criandoRota,setCriandoRota]=useState(false),[erro,setErro]=useState('');
+  const [aberta,setAberta]=useState(null),[detalheDemanda,setDetalheDemanda]=useState(null),[comodatoItens,setComodatoItens]=useState([]),[comodatoRegistro,setComodatoRegistro]=useState(null),[salvandoComodato,setSalvandoComodato]=useState(false),[criandoRota,setCriandoRota]=useState(false),[erro,setErro]=useState('');
   const mapMontagemRef=useRef(null),mapRotaRef=useRef(null);
 
   useEffect(()=>{carregar();},[]);
@@ -10170,7 +10165,7 @@ function PaginaEntregasEquipamentos({profile}) {
     setErro('');
     try{
       const [re,rr,ri,caminhoesResp,comerciaisResp]=await Promise.all([
-        sb.from('entregas_equipamentos').select('id,ficha_id,solicitacao_id,cliente_id,origem_tipo,tipo_demanda,status,data_prevista,endereco_rua,endereco_numero,endereco_bairro,endereco_cidade,endereco_estado,endereco_cep,latitude,longitude,equipamento_resumo,equipamento_condicao,equipamento_coleta,patrimonio_coleta,equipamento_entrega,patrimonio_entrega,created_at').in('tipo_demanda',['envio','entrega','troca','retirada']).neq('status','cancelada').order('created_at',{ascending:false}),
+        sb.from('entregas_equipamentos').select('id,ficha_id,solicitacao_id,cliente_id,origem_tipo,tipo_demanda,status,endereco_rua,endereco_numero,endereco_bairro,endereco_cidade,endereco_estado,endereco_cep,latitude,longitude,equipamento_resumo,equipamento_condicao,equipamento_coleta,patrimonio_coleta,equipamento_entrega,patrimonio_entrega,created_at').in('tipo_demanda',['envio','entrega','troca','retirada']).neq('status','cancelada').order('created_at',{ascending:false}),
         sb.from('rotas_equipamentos').select('*').order('data_rota',{ascending:false}),
         sb.from('rota_equipamento_itens').select('id,rota_id,entrega_id,ordem').order('ordem'),
         sb.from('caminhoes_equipamentos').select('*').order('nome'),
@@ -10214,7 +10209,6 @@ function PaginaEntregasEquipamentos({profile}) {
       const ids=[...new Set((atual||[]).filter(Boolean))];
       return ids.includes(e.id)?ids.filter(id=>id!==e.id):[...ids,e.id];
     });
-    if(!dataRota&&e.data_prevista)setDataRota(e.data_prevista);
     if(e.latitude==null||e.longitude==null)geo(e).then(n=>{if(n&&n.latitude!=null)setEntregas(xs=>(xs||[]).map(z=>z&&z.id===n.id?n:z));});
   }
 
@@ -10320,9 +10314,6 @@ function PaginaEntregasEquipamentos({profile}) {
       const demandas=ids.map(id=>entregaPorId(id)).filter(e=>e&&e.id);
       if(!demandas.length)throw new Error('Nenhuma demanda válida foi selecionada.');
 
-      const divergentes=demandas.filter(e=>e.data_prevista&&e.data_prevista!==dataRota);
-      if(divergentes.length&&!window.confirm(divergentes.length+' demanda(s) possuem data prevista diferente da data da rota. Deseja continuar?'))return;
-
       let xs=(await Promise.all(demandas.map(geo))).filter(e=>e&&e.id);
       const unicas=new Map();
       xs.forEach(e=>unicas.set(String(e.id),e));
@@ -10403,7 +10394,7 @@ function PaginaEntregasEquipamentos({profile}) {
   }
 
   async function abrirDemanda(e){
-    setDetalheDemanda(e);setDataProgramacao(e.data_prevista||'');setComodatoItens([]);setComodatoRegistro(null);
+    setDetalheDemanda(e);setComodatoItens([]);setComodatoRegistro(null);
     if(e.tipo_demanda!=='envio'||!e.ficha_id)return;
     const [a,b]=await Promise.all([
       sb.from('comodato_equipamentos').select('*').eq('entrega_id',e.id).order('ordem'),
@@ -10413,15 +10404,6 @@ function PaginaEntregasEquipamentos({profile}) {
     setComodatoItens(a.data||[]);setComodatoRegistro(b.data||null);
   }
   function setComodatoItem(id,k,v){setComodatoItens(xs=>xs.map(x=>x.id===id?{...x,[k]:v}:x));}
-  async function salvarProgramacaoDemanda(){
-    if(!detalheDemanda)return;
-    if(!dataProgramacao)return toast('Informe a data prevista para a entrega.','error');
-    const {error}=await sb.from('entregas_equipamentos').update({data_prevista:dataProgramacao}).eq('id',detalheDemanda.id);
-    if(error)return toast(error.message,'error');
-    setDetalheDemanda(x=>({...x,data_prevista:dataProgramacao}));
-    setEntregas(xs=>(xs||[]).map(x=>x.id===detalheDemanda.id?{...x,data_prevista:dataProgramacao}:x));
-    toast('Entrega programada pela Manutenção.','success');
-  }
   async function salvarComodatoItens(){
     if(!comodatoItens.length)return toast('Nenhum equipamento cadastrado para o comodato.','error'),false;
     if(comodatoItens.some(x=>!String(x.descricao||'').trim()||!String(x.condicao||'').trim()))return toast('Preencha descrição e condição de todos os equipamentos.','error'),false;
@@ -10679,12 +10661,8 @@ function PaginaEntregasEquipamentos({profile}) {
     },
       h('div',{className:'info-grid'},
         linhaInfo('Status',detalhe.status||'—'),
-        linhaInfo('Data prevista',detalhe.data_prevista?fmtData(detalhe.data_prevista):'—'),
         linhaInfo('Endereço',endereco(detalhe)||'—'),
         linhaInfo('Equipamentos',detalhe.equipamento_resumo||detalhe.equipamento_entrega||'—')),
-      h('div',{className:'form-grid',style:{marginTop:12}},
-        h(Campo,{label:'Data prevista'},h(Input,{type:'date',value:dataProgramacao,onChange:e=>setDataProgramacao(e.target.value)}))),
-      h('button',{className:'btn btn-secondary btn-sm',onClick:salvarProgramacaoDemanda},'Salvar data prevista'),
       corpoEquip
     );
   }
@@ -10722,14 +10700,13 @@ function PaginaEntregasEquipamentos({profile}) {
   const linhasDisponiveis=disponiveis.length===0
     ? h(Empty,{icon:'⌖',texto:'Nenhuma demanda com status Ag. Rota para os filtros informados.'})
     : h('div',{className:'table-wrap',style:{maxHeight:520,overflow:'auto'}},h('table',null,
-        h('thead',null,h('tr',null,h('th',null,''),h('th',null,'Cliente'),h('th',null,'Demanda'),h('th',null,'Data prevista'),h('th',null,'Cidade'),h('th',null,'Equipamentos'),h('th',null,''))),
+        h('thead',null,h('tr',null,h('th',null,''),h('th',null,'Cliente'),h('th',null,'Demanda'),h('th',null,'Cidade'),h('th',null,'Equipamentos'),h('th',null,''))),
         h('tbody',null,...disponiveis.map(e=>h('tr',{
           key:e.id,style:{cursor:'pointer',background:idsSelecionados.includes(e.id)?'#fff4f4':undefined},onClick:()=>toggle(e)
         },
           h('td',null,h('input',{type:'checkbox',checked:idsSelecionados.includes(e.id),onClick:ev=>ev.stopPropagation(),onChange:ev=>{ev.stopPropagation();toggle(e)}})),
           h('td',null,h('b',null,(codCliente(e)?codCliente(e)+' — ':'')+nomeClienteTela(e))),
           h('td',null,e.tipo_demanda==='troca'?h('span',{className:'badge badge-yellow'},'Troca'):e.tipo_demanda==='retirada'?h('span',{className:'badge badge-gray'},'Retirada'):h('span',{className:'badge badge-blue'},'Envio')),
-          h('td',null,e.data_prevista?fmtData(e.data_prevista):'—'),
           h('td',null,e.endereco_cidade||'—'),
           h('td',null,e.equipamento_resumo||e.equipamento_entrega||'—'),
           h('td',null,h('button',{className:'btn btn-secondary btn-sm',onClick:ev=>{ev.stopPropagation();abrirDemanda(e);}},e.tipo_demanda==='troca'?'Abrir / Comodato':'Abrir / PDF Comodato'))
