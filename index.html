@@ -11973,7 +11973,10 @@ function PaginaVisitasTecnicas({ profile, visao }) {
     if(filtroTecnico&&v.tecnico_id!==filtroTecnico)return false;
     return true;
   });
-  const statusAgenda=id=>agendasSemana.find(a=>a.tecnico_id===id);
+  // Um colaborador pode ter duas agendas na semana (origem Líder e origem Supervisor/Admin). Mostra primeiro a que ainda depende de ação.
+  const ordemAgenda={rascunho:0,devolvida:0,pendente:1,aprovada:2};
+  const agendasDoColaborador=id=>agendasSemana.filter(a=>a.tecnico_id===id).sort((a,b)=>(ordemAgenda[a.status]??3)-(ordemAgenda[b.status]??3));
+  const statusAgenda=id=>agendasDoColaborador(id)[0];
   const rotuloAgenda=s=>({rascunho:'Criada',pendente:'Enviada p/ Aprovação',aprovada:'Aprovada',devolvida:'Solicitado correção'}[s]||'Não criada');
   const hojeISO=dataISO(new Date());
   const rotuloAusencia=a=>a?(a.motivo==='outros'?(a.descricao||'Outros'):(VT_MOTIVOS_AUSENCIA[a.motivo]||a.motivo)):'';
@@ -12416,6 +12419,7 @@ function PaginaVisitasTecnicas({ profile, visao }) {
                 ? ' · Origem: Supervisor · Aprovação: Coordenador Técnico'
                 :agendaAtual?.lider_id?' · Origem: Líder · Aprovação: Supervisor':'') ),
             horariosAgenda(agendaAtual),
+            agendasDoColaborador(selecionado).slice(1).map(a=>h('div',{key:a.id,'data-vt':'outra-agenda',style:{fontSize:12,color:'var(--text-secondary,#64748b)'}},'Outra agenda da semana (origem '+(a.origem_papel==='supervisor_tec_panificacao'?'Supervisor':'Líder')+'): '+rotuloAgenda(a.status))),
             (lider||supervisor||adminReal)&&agendaAtual&&['rascunho','devolvida'].includes(agendaAtual.status)&&
               ((lider&&agendaAtual.origem_papel==='lider_tec_panificacao'&&agendaAtual.lider_id===profile.id)||
                (supervisor&&agendaAtual.origem_papel==='supervisor_tec_panificacao'&&agendaAtual.supervisor_id===profile.id)||adminReal)&&h('button',{className:'btn btn-primary btn-sm',disabled:salvando,onClick:()=>tramitarAgenda(agendaAtual.id,'enviar')},'Enviar semana para aprovação'),
