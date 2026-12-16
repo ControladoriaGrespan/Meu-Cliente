@@ -289,6 +289,7 @@ td.strong { color: var(--text-primary); font-weight: 500; }
 @media (max-width: 768px) {
   .sidebar { transform: translateX(-100%); width: 260px; }
   .sidebar.open { transform: translateX(0); }
+  .sidebar-recolher { min-width: 40px; min-height: 40px; }
   .sidebar.collapsed { width: 260px; }
   .sidebar.collapsed .nav-label, .sidebar.collapsed .user-details, .sidebar.collapsed .sidebar-role { display: block; }
   .sidebar.collapsed .nav-item { justify-content: flex-start; padding: 10px 12px; }
@@ -1313,7 +1314,7 @@ function Login({ onLogged }) {
 // =====================================================================
 // SIDEBAR
 // =====================================================================
-function Sidebar({ profile, visao, modulo, pagina, onNavigate, onVoltarModulos, open, collapsed, onToggleCollapse, onClose, contadorPendencias, onLogout, tema, onToggleTema }) {
+function Sidebar({ profile, visao, modulo, pagina, onNavigate, onVoltarModulos, open, celular, collapsed, onToggleCollapse, onClose, contadorPendencias, onLogout, tema, onToggleTema }) {
   const itens = menuForModulo(modulo, visao, profile.papel);
   // Itens com subitens (ex.: Relatórios) abrem e fecham no próprio menu.
   const [gruposAbertos, setGruposAbertos] = useState({});
@@ -1327,7 +1328,8 @@ function Sidebar({ profile, visao, modulo, pagina, onNavigate, onVoltarModulos, 
       ),
       collapsed && h('div', { style: { fontSize: 20, fontWeight: 900, background: 'linear-gradient(135deg,#2563eb,#06b6d4)', WebkitBackgroundClip: 'text', WebkitTextFillColor: 'transparent' } }, 'G'),
       h('button', {
-        onClick: onToggleCollapse, title: collapsed ? 'Expandir menu' : 'Recolher menu',
+        className: 'sidebar-recolher', onClick: onToggleCollapse,
+        title: celular ? 'Fechar menu' : collapsed ? 'Expandir menu' : 'Recolher menu',
         style: { background: 'none', border: '1px solid var(--border)', borderRadius: 6, color: 'var(--text-muted)', cursor: 'pointer', padding: '4px 7px', fontSize: 13, lineHeight: 1, flexShrink: 0 }
       }, collapsed ? '»' : '«')),
     !collapsed && h('div', { className:'sidebar-role' },
@@ -16102,6 +16104,15 @@ function App() {
   const [pagina, setPagina] = useState(profile && profile.exigir_troca_senha ? 'perfil' : 'dashboard');
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [collapsed, setCollapsed] = useState(false);
+  // No celular o menu abre por cima da tela: ali o botão « fecha o menu, em vez de estreitar a barra.
+  const [telaCelular, setTelaCelular] = useState(() => window.matchMedia('(max-width: 768px)').matches);
+  useEffect(() => {
+    const mq = window.matchMedia('(max-width: 768px)');
+    const fn = () => setTelaCelular(mq.matches);
+    fn();
+    if (mq.addEventListener) { mq.addEventListener('change', fn); return () => mq.removeEventListener('change', fn); }
+    mq.addListener(fn); return () => mq.removeListener(fn);
+  }, []);
   const tema = 'light';
   const [contador, setContador] = useState(0);
   const [modulo,setModulo]=useState(null);
@@ -16291,11 +16302,12 @@ function App() {
     else if (paginaAtual === 'gestao_carteiras') conteudo = h(PaginaGestaoCarteiras,{profile});
 
   return h('div', { className: 'app-layout' },
-    h('div', { className: 'mobile-toggle', onClick: () => setSidebarOpen(o => !o) }, '\u2261'),
+    !sidebarOpen && h('div', { className: 'mobile-toggle', onClick: () => setSidebarOpen(true) }, '\u2261'),
     h('div', { className: `backdrop ${sidebarOpen ? 'show' : ''}`, onClick: () => setSidebarOpen(false) }),
     h(Sidebar, {
-      profile, visao, modulo, pagina: paginaAtual, onNavigate: setPagina, onVoltarModulos:()=>{setModulo(null);setPagina('modulos')},
-      open: sidebarOpen, collapsed, onToggleCollapse: () => setCollapsed(c => !c),
+      profile, visao, modulo, pagina: paginaAtual, onNavigate: setPagina, onVoltarModulos:()=>{setSidebarOpen(false);setModulo(null);setPagina('modulos')},
+      open: sidebarOpen, celular: telaCelular, collapsed: collapsed && !telaCelular,
+      onToggleCollapse: () => telaCelular ? setSidebarOpen(false) : setCollapsed(c => !c),
       onClose: () => setSidebarOpen(false), contadorPendencias: contador,
       onLogout: logout, tema, onToggleTema: () => {}
     }),
