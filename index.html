@@ -6619,12 +6619,22 @@ function PaginaClientes({ profile, modulo }) {
     setTabelasPrecoClientes(Object.fromEntries((data || []).map(x => [x.id, [x.codigo,x.descricao].filter(Boolean).join(' — ')])));
   })(); }, []);
 
+  // Mesmos filtros para a lista da tela e para a exportação do cadastro.
+  function filtrarConsultaClientes(q, idsVisiveis) {
+    const filtro = busca.trim().replace(/[,()]/g, ' ');
+    // Cliente nascido de ficha só aparece depois de aprovado em todas as etapas (campo calculado no banco).
+    q = q.is('mc_cliente_liberado', true);
+    if (Array.isArray(idsVisiveis)) q = q.in('vendedor_id', idsVisiveis);
+    if (!incluirInativos) q = q.or('ativo.is.null,ativo.eq.true');
+    if (somenteSemCodigo) q = q.or('codigo_totvs.is.null,codigo_totvs.eq.');
+    if (filtro) q = q.or(['razao_social','nome_fantasia','cnpj_cpf','codigo_totvs','cidade'].map(k => k + '.ilike.%' + filtro + '%').join(','));
+    return q;
+  }
   async function carregar() {
     const idsVisiveis = await vendedoresVisiveis(profile);
     if (Array.isArray(idsVisiveis) && !idsVisiveis.length) {
       setClientes([]); setTotalClientes(0); return;
     }
-    const filtro = busca.trim().replace(/[,()]/g, ' ');
     async function consultar(comFicha) {
       let q = sb.from('clientes')
         .select(comFicha
@@ -6632,12 +6642,7 @@ function PaginaClientes({ profile, modulo }) {
           : '*, usuarios:vendedor_id(nome, codigo_vendedor)', { count: 'exact' })
         .order('created_at', { ascending: false }).order('id')
         .range(paginaClientes * TAM_PAGINA_CLIENTES, (paginaClientes + 1) * TAM_PAGINA_CLIENTES - 1);
-      // Cliente nascido de ficha só aparece depois de aprovado em todas as etapas (campo calculado no banco).
-      q = q.is('mc_cliente_liberado', true);
-      if (Array.isArray(idsVisiveis)) q = q.in('vendedor_id', idsVisiveis);
-      if (!incluirInativos) q = q.or('ativo.is.null,ativo.eq.true');
-      if (somenteSemCodigo) q = q.or('codigo_totvs.is.null,codigo_totvs.eq.');
-      if (filtro) q = q.or(['razao_social','nome_fantasia','cnpj_cpf','codigo_totvs','cidade'].map(k => k + '.ilike.%' + filtro + '%').join(','));
+      q = filtrarConsultaClientes(q, idsVisiveis);
       const { data, count, error } = await q;
       if (error) throw error;
       return { data, count };
@@ -6740,6 +6745,38 @@ function PaginaClientes({ profile, modulo }) {
   const mascaraDocCliente=v=>{const d=String(v||'').replace(/\D/g,'').slice(0,14);
     if(d.length<=11)return d.replace(/^(\d{3})(\d)/,'$1.$2').replace(/^(\d{3})\.(\d{3})(\d)/,'$1.$2.$3').replace(/\.(\d{3})(\d{1,2})$/,'.$1-$2');
     return mascaraCnpj(d);};
+  // Exportação do cadastro de clientes (Administrador). Respeita a busca e os filtros da tela, em todas as páginas.
+  const [exportandoCadastro,setExportandoCadastro]=useState(false);
+  async function exportarCadastroClientes(){
+    if(exportandoCadastro||profile.papel!=='admin')return;
+    setExportandoCadastro(true);
+    try{
+      const idsVisiveis=await vendedoresVisiveis(profile);
+      const todos=[];let total=null;
+      while(total===null||todos.length<total){
+        const {data,count,error}=await filtrarConsultaClientes(sb.from('clientes')
+          .select('id,codigo_totvs,loja_totvs,razao_social,nome_fantasia,cnpj_cpf,ativo,telefone,email,endereco_cep,endereco_logradouro,endereco_numero,endereco_complemento,endereco_bairro,cidade,estado,endereco_latitude,endereco_longitude,condicao_pagamento,tipo_cliente_tes,grupo_tributario_tes,acordo_comercial,origem,created_at,usuarios:vendedor_id(nome,codigo_vendedor),tabelas_preco:tabela_preco_id(codigo,descricao)',{count:'exact'})
+          .order('razao_social').order('id').range(todos.length,todos.length+999),idsVisiveis);
+        if(error)throw error;
+        total=count||0;todos.push(...(data||[]));
+        if(!(data||[]).length)break;
+      }
+      if(!todos.length)return toast('Nenhum cliente com os filtros atuais.','info');
+      // Conferência: não entrega planilha incompleta ou repetida se o cadastro mudar durante a leitura.
+      if(todos.length!==total||new Set(todos.map(c=>c.id)).size!==total)throw new Error('o cadastro mudou durante a leitura. Tente novamente.');
+      const tipos={'Cons.Final':'Consumidor Final',Solidario:'Solidário'};
+      exportarRelatorioXlsx('cadastro_clientes_'+new Date().toLocaleDateString('pt-BR').split('/').reverse().join('-'),
+        ['Código TOTVS','Loja','Razão social','Nome fantasia','CNPJ/CPF','Situação','Telefone','E-mail','CEP','Rua','Número','Complemento','Bairro','Cidade','UF','Latitude','Longitude',
+          'Código do vendedor','Vendedor','Código da tabela de preço','Tabela de preço','Condição de pagamento','Tipo de cliente','Grupo tributário','Acordo comercial','Origem','Cadastrado em'],
+        todos.map(c=>{const v=c.usuarios||{},t=c.tabelas_preco||{};return [
+          c.codigo_totvs||'',c.loja_totvs||'',c.razao_social||'',c.nome_fantasia||'',c.cnpj_cpf||'',c.ativo===false?'Inativo':'Ativo',c.telefone||'',c.email||'',
+          c.endereco_cep||'',c.endereco_logradouro||'',c.endereco_numero||'',c.endereco_complemento||'',c.endereco_bairro||'',c.cidade||'',c.estado||'',c.endereco_latitude??'',c.endereco_longitude??'',
+          v.codigo_vendedor||'',v.nome||'',t.codigo||'',t.descricao||'',c.condicao_pagamento||'',tipos[c.tipo_cliente_tes]||c.tipo_cliente_tes||'',c.grupo_tributario_tes||'',
+          String(c.acordo_comercial||'').slice(0,32000),c.origem==='totvs'?'TOTVS':c.origem==='ficha'?'Ficha':c.origem||'',c.created_at?new Date(c.created_at).toLocaleDateString('pt-BR'):''];}));
+      toast('Planilha gerada com '+todos.length+' cliente(s).','success');
+    }catch(err){toast('Exportação não gerada: '+(err.message||err),'error');}
+    finally{setExportandoCadastro(false);}
+  }
   // Levantamento em Excel: clientes sem tabela de preço e clientes cuja tabela está sem itens.
   const [exportandoSemPreco,setExportandoSemPreco]=useState(false);
   async function exportarClientesSemPreco(){
@@ -6975,6 +7012,8 @@ function PaginaClientes({ profile, modulo }) {
           (podeEditar ? ' · Código TOTVS editável pelo Adm. de Vendas após o cadastro no TOTVS' : ''))),
       h('div', { style: { display: 'flex', gap: 12, alignItems: 'center', flexWrap: 'wrap' } },
       podeCadastrarDireto && h('button', { className: 'btn btn-primary btn-sm', onClick: abrirNovoCliente }, '+ Cadastrar cliente'),
+      profile.papel === 'admin' && h('button', { className: 'btn btn-secondary btn-sm', disabled: exportandoCadastro, onClick: exportarCadastroClientes,
+        title: 'Excel com os dados cadastrais dos clientes, conforme a busca e os filtros da tela' }, exportandoCadastro ? 'Gerando...' : '↓ Exportar clientes (Excel)'),
       podeEditar && h('button', { className: 'btn btn-secondary btn-sm', disabled: exportandoSemPreco, onClick: exportarClientesSemPreco,
         title: 'Excel com os clientes sem tabela de preço e os clientes cuja tabela está sem itens' }, exportandoSemPreco ? 'Gerando...' : '↓ Clientes sem preço (Excel)'),
       h('label', { style: { display: 'flex', gap: 6, alignItems: 'center', cursor: 'pointer', fontSize: 13, fontWeight: 600 } },
