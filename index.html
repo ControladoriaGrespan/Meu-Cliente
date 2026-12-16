@@ -11810,10 +11810,14 @@ function PaginaVisitasTecnicas({ profile, visao }) {
       {p_participantes:participantes,p_cliente:form.cliente_id,p_data:form.data_visita,p_hora:form.hora_inicio,p_duracao:minutos,p_tipo_atendimento:tipoAtendimento,p_objetivo:form.objetivo||'',p_observacoes:form.observacoes||'',p_justificativa:justificativaExcecao}:
       {p_participantes:participantes,p_cliente:form.cliente_id,p_inicio:form.data_visita,p_fim:repetirVisitas?dataFimVisitas:form.data_visita,p_dias:repetirVisitas?diasRepeticao:[(new Date(form.data_visita+'T12:00:00').getDay()+6)%7+1],p_hora_inicio:form.hora_inicio,p_hora_fim:form.hora_fim,p_tipo_atendimento:tipoAtendimento,p_objetivo:form.objetivo||'',p_observacoes:form.observacoes||''};
     const incluirNaAgenda=lider&&!excecao&&!repetirVisitas;
-    const cancelada=incluirNaAgenda&&participantes.length===1&&visitas.find(v=>
+    // Visita cancelada no mesmo dia: a nova entra como substituição, em qualquer horário livre do dia.
+    // Havendo mais de uma cancelada, usa a que contém o novo horário; senão, a original.
+    const canceladasDoDia=incluirNaAgenda&&participantes.length===1?visitas.filter(v=>
       v.status==='cancelada'&&v.tecnico_id===participantes[0]&&v.data_visita===form.data_visita&&
-      paraMin(form.hora_inicio)>=paraMin(v.hora_inicio)&&paraMin(form.hora_fim)<=paraMin(v.hora_inicio)+Number(v.duracao_min||120)&&
-      agendasSemana.some(a=>a.id===v.agenda_semana_id&&a.status==='aprovada'&&a.lider_id===profile.id));
+      agendasSemana.some(a=>a.id===v.agenda_semana_id&&a.status==='aprovada'&&a.lider_id===profile.id&&a.origem_papel==='lider_tec_panificacao')):[];
+    const cancelada=canceladasDoDia.find(v=>
+      paraMin(form.hora_inicio)>=paraMin(v.hora_inicio)&&paraMin(form.hora_fim)<=paraMin(v.hora_inicio)+Number(v.duracao_min||120))
+      ||canceladasDoDia.find(v=>!v.substitui_visita_id)||canceladasDoDia[0];
     const retorno=cancelada
       ? await sb.rpc('vt_substituir_visita_cancelada',{
           p_cancelada:cancelada.id,p_cliente:form.cliente_id,p_hora_inicio:form.hora_inicio,p_hora_fim:form.hora_fim,
