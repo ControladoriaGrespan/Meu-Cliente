@@ -12265,7 +12265,7 @@ function PaginaVisitasTecnicas({ profile, visao }) {
             onClick:()=>tramitarAgenda(a.id,'aprovar')},'Aprovar agenda'),
           h('button',{className:'btn btn-secondary btn-sm',disabled:salvando||emPreview,
             onClick:()=>tramitarAgenda(a.id,'devolver')},'Devolver para ajustes'))))),
-    (supervisor||adminReal)&&h('details',{className:'card',style:{marginBottom:14}},
+    (supervisor||adminReal)&&h('details',{className:'card',open:minhasSubstituicoes.length>0,style:{marginBottom:14}},
       h('summary',{style:{cursor:'pointer',fontWeight:700,fontSize:15,listStyle:'none',display:'flex',alignItems:'center',justifyContent:'space-between',gap:12,padding:'3px 0'}},'▸ Alterações de agenda para aprovação ('+minhasSubstituicoes.length+')'),
       h('div',{style:{display:'flex',justifyContent:'flex-end',marginBottom:10,marginTop:10}},
         h('button',{className:'btn btn-secondary btn-sm',disabled:carregando,onClick:carregar},'Atualizar pendências')),
