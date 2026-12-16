@@ -151,11 +151,12 @@ function PaginaViabilidadeFinanceira({profile}){
   const st=parecerDe(f);
   if(!semParecer(f))return st;
   return f.decisao_financeiro==='aprovado'?'favoravel':
-   ['reprovado','ajuste'].includes(f.decisao_financeiro)?'desfavoravel':st;
+   ['reprovado','ajuste','parecer_contrario'].includes(f.decisao_financeiro)?'desfavoravel':st;
  };
  const rotuloDe=f=>{
   if(!semParecer(f))return parecerDe(f)==='favoravel'?'Aprovado':'Parecer desfavorável';
   return f.decisao_financeiro==='aprovado'?'Ficha aprovada pelo Financeiro (sem parecer)':
+   f.decisao_financeiro==='parecer_contrario'?'Parecer contrário do Financeiro na ficha':
    f.decisao_financeiro==='reprovado'?'Ficha reprovada pelo Financeiro (sem parecer)':
    f.decisao_financeiro==='ajuste'?'Ficha devolvida para ajuste (sem parecer)':'Pendente de decisão';
  };

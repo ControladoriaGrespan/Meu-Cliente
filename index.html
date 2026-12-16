@@ -539,7 +539,7 @@ a {
 </head>
 <body>
 <div id="root"></div>
-<script src="./viabilidade-financeira.js?v=118"></script>
+<script src="./viabilidade-financeira.js?v=119"></script>
 <script>
 const h = React.createElement;
 window.__MEU_CLIENTE_BUILD__='v152-contrato-sim-cpf-extenso-data';
@@ -1202,6 +1202,14 @@ const STATUS_CLASSE = {
   aguardando: 'badge-gray', pendente: 'badge-yellow',
   aprovado: 'badge-green', reprovado: 'badge-red', nao_aplica: 'badge-gray'
 };
+// Parecer contrário do Financeiro: a etapa fica concluída e a Diretoria decide.
+function ehParecerContrario(ap) {
+  return !!ap && ap.etapa === 'financeiro' && ap.status === 'aprovado' && !!ap.parecer_contrario_em
+    && new Date(ap.parecer_contrario_em).getTime() === new Date(ap.decidido_em).getTime();
+}
+function parecerContrarioFicha(f) {
+  return ((f && f.ficha_aprovacoes) || []).find(ehParecerContrario) || null;
+}
 // etapa concluida = decidida ou pulada por nao ter responsavel
 const CONCLUIDAS = ['aprovado', 'reprovado', 'nao_aplica'];
 
@@ -1217,12 +1225,13 @@ function Stepper({ aprovacoes }) {
       const st = ap ? ap.status : 'aguardando';
       const icones = { aprovado: '✓', reprovado: '✗', pendente: '●', aguardando: '○', nao_aplica: '–' };
       const estilo = st === 'nao_aplica' ? { opacity: 0.45, textDecoration: 'line-through' } : null;
+      const contrario = ehParecerContrario(ap);
       return h(React.Fragment, { key: e.key },
         i > 0 && h('span', { className: 'step-arrow' }, '›'),
         h('span', {
-          className: `badge ${STATUS_CLASSE[st]}`, style: estilo,
-          title: ap && ap.decidido_em ? fmtData(ap.decidido_em) : STATUS_LABEL[st]
-        }, (icones[st] || '○') + ' ' + e.label));
+          className: `badge ${contrario ? 'badge-red' : STATUS_CLASSE[st]}`, style: estilo,
+          title: (contrario ? 'Parecer contrário · ' : '') + (ap && ap.decidido_em ? fmtData(ap.decidido_em) : STATUS_LABEL[st])
+        }, (contrario ? '⚠' : icones[st] || '○') + ' ' + e.label));
     }));
 }
 
@@ -2020,6 +2029,13 @@ function blocoParecerCredito(f) {
       ' · ', h('b', null, 'Risco: '), f.risco_credito || '—',
       f.analise_credito_em ? ' · Análise em ' + fmtData(f.analise_credito_em) : ''));
 }
+function blocoParecerFinanceiro(f) {
+  const ap = parecerContrarioFicha(f);
+  return ap && h('div', { role: 'alert', style: { margin: '0 0 12px', padding: '10px 12px', borderRadius: 8, background: '#fee2e2', border: '1px solid #fca5a5', color: '#7f1d1d', fontSize: 13 } },
+    h('div', { style: { fontWeight: 700, marginBottom: 6 } }, '⚠ Parecer contrário do Financeiro'),
+    h('div', { style: { whiteSpace: 'pre-wrap' } }, h('b', null, 'Motivo: '), ap.observacao || 'não informado'),
+    ap.decidido_em ? h('div', { style: { marginTop: 6 } }, 'Registrado em ' + fmtData(ap.decidido_em)) : null);
+}
 function rotuloPrazoComercial(f) {
   const v = String(f.prazo_pagamento || '').trim();
   return /^\d+$/.test(v) ? v + ' dia(s)' : v;
@@ -2459,7 +2475,7 @@ function baixarFichaPDF(f) {
 
   pdfSec(ctx,'Fluxo de Aprovação');
   const aprov=(f.ficha_aprovacoes||[]).slice().sort((a,b)=>(a.ordem||0)-(b.ordem||0)).map(a=>({
-    etapa:ROLE_LABELS[a.etapa]||a.etapa,status:a.status||'aguardando',data:a.decidido_em?fmtData(a.decidido_em):'—',obs:a.observacao||''
+    etapa:ROLE_LABELS[a.etapa]||a.etapa,status:ehParecerContrario(a)?'parecer contrário':a.status||'aguardando',data:a.decidido_em?fmtData(a.decidido_em):'—',obs:a.observacao||''
   }));
   pdfTabela(ctx,[{key:'etapa',label:'Etapa',w:48},{key:'status',label:'Status',w:32},{key:'data',label:'Data',w:32},{key:'obs',label:'Observação',w:68}],aprov);
   pdfTxt(ctx,'Criada em',fmtData(f.created_at),{muted:true});
@@ -2922,7 +2938,7 @@ function baixarSolicitacaoPDF(s) {
   pdfTxt(ctx,'Descrição',s.descricao);
   pdfSec(ctx,'Fluxo de Aprovação');
   const fluxo=(s.solicitacao_aprovacoes||[]).slice().sort((a,b)=>(a.ordem||0)-(b.ordem||0)).map(a=>({
-    etapa:ROLE_LABELS[a.etapa]||a.etapa,status:a.status||'aguardando',data:a.decidido_em?fmtData(a.decidido_em):'—',obs:a.observacao||''
+    etapa:ROLE_LABELS[a.etapa]||a.etapa,status:ehParecerContrario(a)?'parecer contrário':a.status||'aguardando',data:a.decidido_em?fmtData(a.decidido_em):'—',obs:a.observacao||''
   }));
   pdfTabela(ctx,[{key:'etapa',label:'Etapa',w:48},{key:'status',label:'Status',w:32},{key:'data',label:'Data',w:32},{key:'obs',label:'Observação',w:68}],fluxo);
   pdfRodape(ctx);ctx.doc.save(cod+'_solicitacao_'+nomePdf(cli.razao_social||s.id)+'.pdf');
@@ -3294,7 +3310,7 @@ function DetalheFicha({ ficha, onClose, onCorrigirQuantidades, onPrazoContratoSa
               const ap = (f.ficha_aprovacoes || []).find(a => a.etapa === e.key) || {};
               return h('tr', { key: e.key },
                 h('td', { className: 'strong' }, e.label),
-                h('td', null, badgeStatus(ap.status || 'aguardando')),
+                h('td', null, ehParecerContrario(ap) ? h('span', { className: 'badge badge-red' }, 'parecer contrário') : badgeStatus(ap.status || 'aguardando')),
                 h('td', { className: 'mono' }, fmtData(ap.decidido_em)),
                 h('td', null, ap.observacao || '—'));
             })))),
@@ -4317,7 +4333,7 @@ function PaginaFichas({ profile, ehPreview, onChanged }) {
     const resultado=leituraAdmVendas
       ? await sb.rpc('mc_listar_fichas_adm_vendas')
       : await sb.from('fichas_clientes')
-          .select('*, usuarios:vendedor_id(nome), ficha_aprovacoes(id, etapa, status, decidido_em, observacao, ajuste_solicitado_em)')
+          .select('*, usuarios:vendedor_id(nome), ficha_aprovacoes(id, etapa, status, decidido_em, observacao, ajuste_solicitado_em, parecer_contrario_em)')
           .order('created_at', { ascending: false });
     if(resultado.error){
       console.error('Histórico de fichas:',resultado.error);
@@ -4358,6 +4374,7 @@ function PaginaFichas({ profile, ehPreview, onChanged }) {
     if (ap.status === 'nao_aplica') return h('span', { style: { color: 'var(--text-muted)' }, title: 'Etapa pulada (sem responsável)' }, '–');
     if (ap.status === 'aguardando') return h('span', { style: { color: 'var(--text-muted)' } }, '○');
     if (ap.status === 'pendente') return h('span', { style: { color: 'var(--warning)' }, title: 'Aguardando decisão' }, '●');
+    if (ehParecerContrario(ap)) return h('span', { style: { color: 'var(--danger)', whiteSpace: 'nowrap' }, title: 'Parecer contrário do Financeiro' }, '⚠ ' + fmtData(ap.decidido_em));
     const cor = ap.status === 'aprovado' ? 'var(--success)' : 'var(--danger)';
     return h('span', { style: { color: cor, whiteSpace: 'nowrap' } },
       (ap.status === 'aprovado' ? '✓ ' : '✗ ') + fmtData(ap.decidido_em));
@@ -5103,7 +5120,7 @@ function PaginaPendencias({ profile, visao, ehPreview, onChanged }) {
       let detalhesFicha=[];
       if(fichaIds.length){
         const df=await sb.from('fichas_clientes')
-          .select('*, usuarios:vendedor_id(nome), clientes(codigo_totvs), ficha_aprovacoes(etapa,status,decidido_em,observacao)')
+          .select('*, usuarios:vendedor_id(nome), clientes(codigo_totvs), ficha_aprovacoes(etapa,status,decidido_em,observacao,parecer_contrario_em)')
           .in('id',fichaIds);
         if(df.error){
           console.error('Pendências - detalhes das fichas:',df.error);
@@ -5116,7 +5133,7 @@ function PaginaPendencias({ profile, visao, ehPreview, onChanged }) {
       // A consulta adicional não altera o acesso: utiliza apenas permissões do usuário.
       if(fichaIds.length){
         const historico=await sb.from('ficha_aprovacoes')
-          .select('id,ficha_id,etapa,ordem,status,observacao,decidido_em')
+          .select('id,ficha_id,etapa,ordem,status,observacao,decidido_em,parecer_contrario_em')
           .in('ficha_id',fichaIds);
         if(!historico.error){
           const hm={};(historico.data||[]).forEach(a=>(hm[a.ficha_id]??=[]).push(a));
@@ -5289,7 +5306,9 @@ function PaginaPendencias({ profile, visao, ehPreview, onChanged }) {
     const escolhePrazo=ap.etapa==='diretoria'&&status==='aprovado'&&!!String(ap.fichas_clientes.condicao_pagamento_credito||'').trim();
     if(escolhePrazo&&!decidindo.prazo) return toast('Escolha o prazo de pagamento que vale para o cliente.','error');
     // Parecer desfavorável da Análise de Crédito: aprovar exige uma segunda confirmação.
-    if(status==='aprovado'&&parecerCreditoDesfavoravel(ap.fichas_clientes)&&!decidindo.certeza){setDecidindo({...decidindo,certeza:true});return;}
+    const contrario=ap.etapa==='financeiro'&&status==='reprovado';
+    if(contrario&&!obs.trim())return toast('Informe o motivo do parecer contrário.','error');
+    if(status==='aprovado'&&(parecerCreditoDesfavoravel(ap.fichas_clientes)||parecerContrarioFicha(ap.fichas_clientes))&&!decidindo.certeza){setDecidindo({...decidindo,certeza:true});return;}
     const winRef=preAbrirJanelaWhats();
     if(status==='ajuste'){
       const {error:erroAjuste}=await sb.rpc('mc_solicitar_ajuste_ficha',{p_aprovacao:ap.id,p_observacao:obs.trim()});
@@ -5314,7 +5333,10 @@ function PaginaPendencias({ profile, visao, ehPreview, onChanged }) {
         const {error:x}=await sb.from('fichas_clientes').update(campos).eq('id',ap.ficha_id); if(x){if(winRef)winRef.close();return toast(x.message,'error');}
       }
     }
-    const {error}=await sb.rpc('decidir_ficha_workflow',{
+    // Financeiro não encerra a ficha: o parecer contrário segue para a decisão da Diretoria.
+    const {error}=contrario
+      ? await sb.rpc('mc_parecer_contrario_financeiro_ficha',{p_aprovacao:ap.id,p_motivo:obs.trim()})
+      : await sb.rpc('decidir_ficha_workflow',{
       p_aprovacao_id:ap.id,
       p_status:status,
       p_observacao:obs.trim()||null
@@ -5348,15 +5370,15 @@ function PaginaPendencias({ profile, visao, ehPreview, onChanged }) {
         toast('Demanda de entrega enviada para a Manutenção.','success');
       }
       if(winRef)winRef.close();
-    } else if(status==='aprovado'){
-      // Aprovou: avisa o próximo da fila.
+    } else if(status==='aprovado'||contrario){
+      // Aprovou (ou parecer contrário do Financeiro): avisa o próximo da fila.
       const varios=await avisarProximo(ap.ficha_id,ap.ordem,ap.fichas_clientes,winRef);setDestinatarios(varios);
-    } else if(['supervisor','coordenador','financeiro'].includes(ap.etapa)){
+    } else if(['supervisor','coordenador'].includes(ap.etapa)){
       // Reprovou: a ficha volta para o vendedor (antes o aviso ia, por engano, para a etapa seguinte).
       await avisarVendedorFicha(ap.fichas_clientes,ROLE_LABELS[ap.etapa],obs.trim(),devolveParaAjuste,winRef);
     } else if(winRef&&!winRef.closed)winRef.close();
     setDecidindo(null);setObs('');setCondicaoDiretoria('');
-    toast(devolveParaAjuste?'Ficha reprovada e devolvida ao vendedor para ajuste.':`Ficha ${status} com sucesso.`,status==='aprovado'?'success':'info');carregar();onChanged&&onChanged();
+    toast(contrario?'Parecer contrário registrado. A Diretoria fará a decisão final.':devolveParaAjuste?'Ficha reprovada e devolvida ao vendedor para ajuste.':`Ficha ${status} com sucesso.`,status==='aprovado'?'success':'info');carregar();onChanged&&onChanged();
   }
 
   function tipoOperacional(d){return d.tipo_demanda==='entrega'?'envio':(d.tipo_demanda||'envio');}
@@ -5801,9 +5823,12 @@ function PaginaPendencias({ profile, visao, ehPreview, onChanged }) {
         h('button', { key: 'ok', className: 'btn btn-success', onClick: confirmar }, 'Sim, aprovar mesmo assim')
       ]
     },
-      h('div', { style: { fontSize: 14, marginBottom: 12 } }, 'A Análise de Crédito encaminhou esta ficha com ',
-        h('b', null, 'parecer desfavorável'), '. Confira as informações antes de aprovar como ' + (ROLE_LABELS[decidindo.ap.etapa] || decidindo.ap.etapa) + '.'),
-      blocoParecerCredito(decidindo.ap.fichas_clientes),
+      h('div', { style: { fontSize: 14, marginBottom: 12 } }, (parecerContrarioFicha(decidindo.ap.fichas_clientes)
+        ? (parecerCreditoDesfavoravel(decidindo.ap.fichas_clientes) ? 'A Análise de Crédito e o Financeiro encaminharam' : 'O Financeiro encaminhou')
+        : 'A Análise de Crédito encaminhou') + ' esta ficha com ',
+        h('b', null, 'parecer ' + (parecerContrarioFicha(decidindo.ap.fichas_clientes) ? 'contrário' : 'desfavorável')), '. Confira as informações antes de aprovar como ' + (ROLE_LABELS[decidindo.ap.etapa] || decidindo.ap.etapa) + '.'),
+      blocoParecerFinanceiro(decidindo.ap.fichas_clientes),
+      parecerCreditoDesfavoravel(decidindo.ap.fichas_clientes) && blocoParecerCredito(decidindo.ap.fichas_clientes),
       decidindo.prazo && linhaInfo('Prazo escolhido', decidindo.prazo === 'comercial'
         ? rotuloPrazoComercial(decidindo.ap.fichas_clientes) + ' (indicado pelo Comercial)'
         : decidindo.ap.fichas_clientes.condicao_pagamento_credito + ' (Análise de Crédito)'),
@@ -5812,6 +5837,7 @@ function PaginaPendencias({ profile, visao, ehPreview, onChanged }) {
 
     decidindo && !decidindo.anCredito && !decidindo.certeza && h(Modal, {
       titulo: decidindo.status === 'ajuste' ? 'Solicitar ajuste da ficha'
+        : decidindo.ap && decidindo.ap.etapa === 'financeiro' && decidindo.status === 'reprovado' ? 'Parecer contrário'
         : (decidindo.status === 'aprovado' ? 'Aprovar' : 'Reprovar')
         + (decidindo.solAp ? ' solicitação' : ' ficha'),
       sub: decidindo.solAp
@@ -5833,9 +5859,11 @@ function PaginaPendencias({ profile, visao, ehPreview, onChanged }) {
             } else confirmar();
           } },
           decidindo.status === 'ajuste' ? 'Devolver para ajuste'
-            : decidindo.status === 'aprovado' ? 'Confirmar aprovação' : 'Confirmar reprovação')
+            : decidindo.status === 'aprovado' ? 'Confirmar aprovação'
+            : decidindo.ap && decidindo.ap.etapa === 'financeiro' ? 'Enviar à Diretoria' : 'Confirmar reprovação')
       ]
     },
+      decidindo.ap && blocoParecerFinanceiro(decidindo.ap.fichas_clientes),
       decidindo.ap && parecerCreditoDesfavoravel(decidindo.ap.fichas_clientes) && blocoParecerCredito(decidindo.ap.fichas_clientes),
       decidindo.ap && decidindo.ap.etapa==='diretoria' && decidindo.status==='aprovado' && String(decidindo.ap.fichas_clientes.condicao_pagamento_credito||'').trim() && h('div',{className:'card',style:{marginBottom:12}},
         h('div',{className:'section-title'},'Prazo de pagamento'),
@@ -5854,13 +5882,13 @@ function PaginaPendencias({ profile, visao, ehPreview, onChanged }) {
         const apFicha = decidindo.ap;
         const paraAjuste = !!apFicha && (decidindo.status === 'ajuste' ||
           (decidindo.status === 'reprovado' && ['supervisor','coordenador'].includes(apFicha.etapa)));
-        const voltaAoVendedor = !!apFicha && decidindo.status !== 'aprovado' && ['supervisor','coordenador','financeiro'].includes(apFicha.etapa);
+        const contrario = !!apFicha && apFicha.etapa === 'financeiro' && decidindo.status === 'reprovado';
         return h(React.Fragment, null,
-          h(Campo, { label: paraAjuste ? 'O que o vendedor precisa ajustar' : 'Observação (opcional)', obrigatorio: paraAjuste },
+          h(Campo, { label: paraAjuste ? 'O que o vendedor precisa ajustar' : contrario ? 'Motivo do parecer contrário' : 'Observação (opcional)', obrigatorio: paraAjuste || contrario },
             h('textarea', { className: 'form-textarea', rows: 3, value: obs, onChange: e => setObs(e.target.value), autoFocus: true })),
           h('div', { style: { marginTop: 12, fontSize: 12, color: 'var(--text-muted)' } },
             paraAjuste ? 'A ficha volta para o vendedor, que poderá editar todos os campos e reenviar. No reenvio, a aprovação recomeça do início da fila. O vendedor será avisado no WhatsApp.'
-              : voltaAoVendedor ? 'Ao confirmar, o vendedor será avisado da reprovação no WhatsApp.'
+              : contrario ? 'A ficha não é encerrada: segue para a decisão final da Diretoria, com este motivo em destaque. Para o vendedor corrigir a ficha, use "Solicitar ajuste".'
               : (!apFicha || decidindo.status === 'aprovado') ? 'Ao confirmar, o próximo responsável será avisado no WhatsApp.' : ''));
       })()),
 
@@ -5950,6 +5978,7 @@ function PaginaPendencias({ profile, visao, ehPreview, onChanged }) {
             h('div', { style: { marginBottom: 12 } }, h(StepperGenerico, { aprovacoes: f.ficha_aprovacoes, atualId:ap.id }),
               etapa==='financeiro'&&h('span',{className:'badge badge-blue'},
                 ap.etapa==='analise_credito'?'Análise de Crédito':'Aprovação financeira')),
+            blocoParecerFinanceiro(f),
             ap.etapa!=='analise_credito'&&parecerCreditoDesfavoravel(f)&&blocoParecerCredito(f),
             f.tipo==='atualizacao'&&h(ComparativoAtualizacao,{ficha:f}),
             h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(300px, 1fr))', gap: '2px 24px', marginBottom: 14, alignItems: 'start' } },
@@ -5968,7 +5997,7 @@ function PaginaPendencias({ profile, visao, ehPreview, onChanged }) {
                 : h(React.Fragment, null,
                     h('button',{className:'btn btn-success',onClick:()=>{if(ap.etapa==='diretoria'&&ap.fichas_clientes.precisa_equipamento){setCondicaoDiretoria(ap.fichas_clientes.equipamento_condicao||'');}setDecidindo({ap,status:'aprovado'});}},'✓ Aprovar'),
                     ap.etapa==='financeiro'&&h('button',{className:'btn btn-secondary',disabled:ehPreview,title:'Devolve a ficha ao vendedor para corrigir e reenviar',onClick:()=>setDecidindo({ap,status:'ajuste'})},'↩ Solicitar ajuste'),
-                    h('button', { className: 'btn btn-danger', onClick: () => setDecidindo({ ap, status: 'reprovado' }) }, '✗ Reprovar')),
+                    h('button', { className: 'btn btn-danger', onClick: () => setDecidindo({ ap, status: 'reprovado' }) }, ap.etapa==='financeiro'?'⚠ Parecer contrário':'✗ Reprovar')),
               h('button', { className: 'btn btn-secondary', onClick: () => setDetalhe(f) }, 'Ver ficha completa')));
         })));
 }
@@ -6197,7 +6226,7 @@ function PaginaSolicitacoes({ profile, visao, modulo, ehPreview, onChanged }) {
     const [rf,rs]=await Promise.all([
       ehVendedor
         ? sb.from('fichas_clientes')
-            .select('*, usuarios:vendedor_id(nome), ficha_aprovacoes(id, etapa, status, decidido_em, observacao, ajuste_solicitado_em)')
+            .select('*, usuarios:vendedor_id(nome), ficha_aprovacoes(id, etapa, status, decidido_em, observacao, ajuste_solicitado_em, parecer_contrario_em)')
             .eq('vendedor_id',profile.id).order('created_at',{ascending:false})
         : Promise.resolve({data:[]}),
       sb.from('solicitacoes')
@@ -7294,14 +7323,14 @@ function StepperGenerico({ aprovacoes, atualId }) {
         border:g.itens.length>1?'1px dashed var(--border)':'none',borderRadius:6}},
         ...g.itens.map(ap=>h('span',{
           key:ap.id||ap.etapa,
-          className:'badge '+(STATUS_CLASSE[ap.status]||'badge-gray'),
+          className:'badge '+(ehParecerContrario(ap)?'badge-red':STATUS_CLASSE[ap.status]||'badge-gray'),
           title:(ROLE_LABELS[ap.etapa]||ap.etapa)+' — '+
-            ({aprovado:'Aprovado',reprovado:'Reprovado',pendente:'Pendente de decisão',
+            (ehParecerContrario(ap)?'Parecer contrário':{aprovado:'Aprovado',reprovado:'Reprovado',pendente:'Pendente de decisão',
               aguardando:'Aguardando etapa anterior',nao_aplica:'Não se aplica'}[ap.status]||ap.status||'—')+
             (ap.observacao?' | Observação: '+ap.observacao:'')+
             (ap.decidido_em?' | Data: '+fmtData(ap.decidido_em):''),
           style:atualId&&String(ap.id)===String(atualId)?{outline:'1px solid var(--accent)',outlineOffset:1}:{}
-        },(icones[ap.status]||'○')+' '+(ROLE_LABELS[ap.etapa]||ap.etapa))))))
+        },(ehParecerContrario(ap)?'⚠':icones[ap.status]||'○')+' '+(ROLE_LABELS[ap.etapa]||ap.etapa))))))
   );
 }
 
@@ -8308,20 +8337,20 @@ function PaginaDashboard({ profile, visao, ehPreview, modulo }) {
     };
     const filaSols=campos=>sb.from('solicitacao_aprovacoes').select(campos).eq('etapa',visao);
     let [rf,rs]=await Promise.all([
-      visao==='manutencao'?Promise.resolve({data:[]}):filaFichas('id,status,etapa,decidido_em,fichas_clientes(faturamento_previsto,codigo,razao_social,cnpj_cpf,cidade,estado,created_at)'),
+      visao==='manutencao'?Promise.resolve({data:[]}):filaFichas('id,status,etapa,decidido_em,parecer_contrario_em,fichas_clientes(faturamento_previsto,codigo,razao_social,cnpj_cpf,cidade,estado,created_at)'),
       filaSols('id,status,decidido_em,solicitacoes(codigo,categoria,tipo,created_at,clientes(codigo_totvs,razao_social))')]);
     if(rf.error)rf=await filaFichas('id,status,fichas_clientes(faturamento_previsto)');
     if(rs.error)rs=await filaSols('id,status');
-    const lf=rf.data||[],ls=rs.data||[];
+    const lf=(rf.data||[]).map(x=>ehParecerContrario(x)?{...x,status:'contrario'}:x),ls=rs.data||[];
     setFilaDash({fichas:lf,sols:ls});
     setDados({operacional:true,total:lf.length,aprovadas:lf.filter(x=>x.status==='aprovado').length,
-      reprovadas:lf.filter(x=>x.status==='reprovado').length,andamento:lf.filter(x=>['pendente','aguardando'].includes(x.status)).length,
+      reprovadas:lf.filter(x=>['reprovado','contrario'].includes(x.status)).length,andamento:lf.filter(x=>['pendente','aguardando'].includes(x.status)).length,
       solicitacoes:ls.filter(x=>x.status==='pendente').length,media:0,taxa:0});
   }
 
   if(!dados)return h(Carregando, null);
   // Popups dos cards: os registros que formam cada número.
-  const rotuloEtapaFila={pendente:'Na vez desta etapa',aguardando:'Aguardando etapa anterior',aprovado:'Aprovada',reprovado:'Reprovada',nao_aplica:'Não se aplica'};
+  const rotuloEtapaFila={pendente:'Na vez desta etapa',aguardando:'Aguardando etapa anterior',aprovado:'Aprovada',reprovado:'Reprovada',contrario:'Parecer contrário',nao_aplica:'Não se aplica'};
   const abrirFila=(titulo,status)=>{
     const l=filaDash.fichas.filter(x=>status.includes(x.status));
     setPopup({titulo,sub:l.length+' ficha(s) nesta etapa',colunas:['Código','Cliente','CNPJ/CPF','Cidade','Fat. previsto/mês','Situação na etapa','Decisão em'],
@@ -8344,7 +8373,7 @@ function PaginaDashboard({ profile, visao, ehPreview, modulo }) {
     {icon:'⚑',cor:'warning',valor:dados.andamento,label:'Fichas pendentes',onClick:()=>abrirFila('Fichas pendentes',['pendente','aguardando'])},
     {icon:'⚒',cor:'warning',valor:dados.solicitacoes,label:'Solicitações pendentes',onClick:abrirSolicitacoesPendentes},
     {icon:'✓',cor:'success',valor:dados.aprovadas,label:'Aprovadas',onClick:()=>abrirFila('Fichas aprovadas nesta etapa',['aprovado'])},
-    {icon:'✗',cor:'danger',valor:dados.reprovadas,label:'Reprovadas',onClick:()=>abrirFila('Fichas reprovadas nesta etapa',['reprovado'])}
+    {icon:'✗',cor:'danger',valor:dados.reprovadas,label:visao==='financeiro'?'Reprovadas / parecer contrário':'Reprovadas',onClick:()=>abrirFila(visao==='financeiro'?'Fichas reprovadas ou com parecer contrário':'Fichas reprovadas nesta etapa',['reprovado','contrario'])}
   ]:[
     {icon:'≡',cor:'accent',valor:dados.total,label:'Fichas enviadas',onClick:()=>abrirFichasDash('Fichas enviadas',()=>true)},
     {icon:'✓',cor:'success',valor:dados.aprovadas,label:'Fichas aprovadas',onClick:()=>abrirFichasDash('Fichas aprovadas',f=>statusFicha(f).aprovada)},
@@ -8418,7 +8447,7 @@ function DetalheDemandaManutencao({demanda,podeVerFicha,onClose}){
   async function abrirFicha(){
     setAbrindo(true);
     const {data,error}=await sb.from('fichas_clientes')
-      .select('*, usuarios:vendedor_id(nome), ficha_aprovacoes(id, etapa, status, decidido_em, observacao, ajuste_solicitado_em)')
+      .select('*, usuarios:vendedor_id(nome), ficha_aprovacoes(id, etapa, status, decidido_em, observacao, ajuste_solicitado_em, parecer_contrario_em)')
       .eq('id',d.ficha_id).maybeSingle();
     setAbrindo(false);
     if(error||!data)return toast('Não foi possível abrir a ficha'+(error?': '+error.message:'.'),'error');
