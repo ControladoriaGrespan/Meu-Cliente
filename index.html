@@ -2040,6 +2040,35 @@ function rotuloPrazoComercial(f) {
   const v = String(f.prazo_pagamento || '').trim();
   return /^\d+$/.test(v) ? v + ' dia(s)' : v;
 }
+// O que a Diretoria aprovou (prazo e condição do equipamento). Nulo enquanto ela não aprovar.
+// prazo vazio = aprovação sem escolha de prazo gravada (fichas anteriores à escolha pela Diretoria).
+function decisaoDiretoriaFicha(f) {
+  const ap = ((f && f.ficha_aprovacoes) || []).find(a => a.etapa === 'diretoria' && a.status === 'aprovado');
+  if (!ap) return null;
+  const origem = { comercial: 'indicado pelo Comercial', analise_credito: 'indicado pela Análise de Crédito' }[f.prazo_pagamento_origem] || '';
+  return { ap, prazo: String(f.prazo_pagamento_final || '').trim(), origem,
+    condicao: f.precisa_equipamento ? String(f.equipamento_condicao_manutencao || '').trim() : '' };
+}
+// Ficha com a condição do equipamento aprovada pela Diretoria, quando houver.
+function fichaComCondicaoAprovada(f) {
+  const d = decisaoDiretoriaFicha(f);
+  return d && d.condicao ? { ...f, equipamento_condicao: d.condicao } : f;
+}
+const PRAZO_DIRETORIA_SEM_REGISTRO = 'Não registrado no sistema nesta aprovação';
+function blocoDecisaoDiretoria(f) {
+  const d = decisaoDiretoriaFicha(f);
+  return d && h('div', { style: { whiteSpace: 'normal' } },
+    h('div', { style: { fontWeight: 700, marginBottom: 6 } }, 'Aprovado pela Diretoria em ' + fmtData(d.ap.decidido_em)),
+    linhaInfo('Prazo aprovado', d.prazo ? h('b', null, d.prazo + (d.origem ? ' (' + d.origem + ')' : '')) : PRAZO_DIRETORIA_SEM_REGISTRO),
+    linhaInfo('Comercial indicou', rotuloPrazoComercial(f)),
+    linhaInfo('Crédito indicou', f.condicao_pagamento_credito),
+    f.precisa_equipamento
+      ? linhaInfo('Equipamento', d.condicao ? h('b', null, d.condicao) : 'Condição não registrada nesta aprovação')
+      : linhaInfo('Equipamento', 'Ficha sem equipamento'),
+    f.precisa_equipamento && d.condicao && f.equipamento_condicao && f.equipamento_condicao !== d.condicao
+      && linhaInfo('Vendedor pediu', f.equipamento_condicao),
+    f.precisa_equipamento && linhaInfo('Itens', resumoEquipamentos({ ...f, equipamento_condicao: '' })));
+}
 function linhaInfo(label, valor) {
   if (valor === null || valor === undefined || valor === '' || valor === '—') return null;
   return h('div', { style: { display: 'flex', gap: 8, fontSize: 13, padding: '3px 0', alignItems: 'baseline' } },
@@ -2456,14 +2485,15 @@ function baixarFichaPDF(f) {
   pdfLinha2(ctx,'Número de Checkouts',f.numero_checkouts,'Número de Lojas',f.numero_lojas);
   pdfLinha2(ctx,'Contrato',f.contrato?'Sim':'Não','Endereço de Entrega',[f.entrega_rua,f.entrega_numero,f.entrega_bairro,f.entrega_cidade,f.entrega_estado,f.entrega_cep].filter(Boolean).join(', '));
 
+  const decisao=decisaoDiretoriaFicha(f);
   pdfSec(ctx,'Condições Comerciais');
   pdfLinha2(ctx,'Preço por Kg',fmtMoeda(f.preco_kg),'Consumo Previsto',f.consumo_previsto?fmtNum(f.consumo_previsto)+' pães/dia':null);
-  pdfLinha2(ctx,'Faturamento Previsto',fmtMoeda(f.faturamento_previsto)+' / mês','Prazo de Pagamento',f.prazo_pagamento);
+  pdfLinha2(ctx,'Faturamento Previsto',fmtMoeda(f.faturamento_previsto)+' / mês',decisao&&decisao.prazo?'Prazo (Diretoria)':'Prazo de Pagamento',decisao&&decisao.prazo||f.prazo_pagamento);
   pdfLinha2(ctx,'Verba Introdução',fmtMoeda(f.verba_introducao||0),'Verba Manutenção',fmtMoeda(f.verba_manutencao_cliente||0));
   pdfLinha2(ctx,'Verba Negociação',fmtMoeda(f.verba_negociacao_cliente||0),'Total de Verbas',fmtMoeda(f.verbas_acordo||0));
 
   pdfSec(ctx,'Equipamentos');
-  pdfTxt(ctx,'Necessidade de equipamentos',resumoEquipamentos(f));
+  pdfTxt(ctx,'Necessidade de equipamentos',resumoEquipamentos(fichaComCondicaoAprovada(f)));
   pdfTxt(ctx,'Observações',f.observacoes);
 
   if(f.credito_liberado){
@@ -2471,6 +2501,13 @@ function baixarFichaPDF(f) {
     pdfLinha2(ctx,'Crédito Liberado',fmtMoeda(f.credito_liberado),'Condição de Pagamento',f.condicao_pagamento_credito);
     pdfTxt(ctx,'Risco de Crédito',f.risco_credito);
     pdfTxt(ctx,'Observações da análise',f.observacoes_credito);
+  }
+
+  if(decisao){
+    pdfSec(ctx,'Decisão da Diretoria');
+    pdfLinha2(ctx,'Prazo Aprovado',decisao.prazo?decisao.prazo+(decisao.origem?' ('+decisao.origem+')':''):PRAZO_DIRETORIA_SEM_REGISTRO,
+      'Condição do Equipamento',f.precisa_equipamento?decisao.condicao||'Não registrada':'Ficha sem equipamento');
+    pdfLinha2(ctx,'Prazo do Comercial',rotuloPrazoComercial(f),'Data da Aprovação',fmtData(decisao.ap.decidido_em));
   }
 
   pdfSec(ctx,'Fluxo de Aprovação');
@@ -3073,6 +3110,8 @@ function DetalheFicha({ ficha, onClose, onCorrigirQuantidades, onPrazoContratoSa
   const [arquivosDocs, setArquivosDocs] = useState([]);
   const [tipoDoc, setTipoDoc] = useState('outro');
   const [previaLocal,setPreviaLocal]=useState(null);
+  const [verDiretoria,setVerDiretoria]=useState(false);
+  const decisao=decisaoDiretoriaFicha(f);
   const [prazoEditado,setPrazoEditado]=useState(null);
   const [salvandoPrazo,setSalvandoPrazo]=useState(false);
   async function salvarPrazoContrato(e){
@@ -3228,7 +3267,7 @@ function DetalheFicha({ ficha, onClose, onCorrigirQuantidades, onPrazoContratoSa
         linhaInfo('Preço Kg', fmtMoeda(f.preco_kg)),
         linhaInfo('Consumo previsto', f.consumo_previsto ? fmtNum(f.consumo_previsto) + ' pães/dia  (' + fmtNum(Math.round(f.consumo_previsto * PESO_PAO_KG * 10) / 10) + ' kg/dia)' : null),
         linhaInfo('Faturamento previsto', fmtMoeda(f.faturamento_previsto) + ' / mês'),
-        linhaInfo('Prazo pagamento', f.prazo_pagamento),
+        linhaInfo('Prazo pagamento', decisao&&decisao.prazo?decisao.prazo+' (definido pela Diretoria)':f.prazo_pagamento),
         linhaInfo('Verba introdução', fmtMoeda(f.verba_introducao || 0)),
         
         
@@ -3243,10 +3282,9 @@ function DetalheFicha({ ficha, onClose, onCorrigirQuantidades, onPrazoContratoSa
           linhaInfo('Condição pagamento', f.condicao_pagamento_credito),
           linhaInfo('Risco de crédito',f.risco_credito),
           linhaInfo('Observações crédito', f.observacoes_credito),
-          linhaInfo('Data análise', fmtData(f.analise_credito_em)),
-          f.prazo_pagamento_final&&linhaInfo('Prazo definido pela Diretoria', f.prazo_pagamento_final+(f.prazo_pagamento_origem==='comercial'?' (indicado pelo Comercial)':f.prazo_pagamento_origem==='analise_credito'?' (Análise de Crédito)':''))),
+          linhaInfo('Data análise', fmtData(f.analise_credito_em))),
         h('div', { className: 'section-title' }, 'Equipamentos'),
-        linhaInfo('Necessidade', resumoEquipamentos(f)),
+        linhaInfo('Necessidade', resumoEquipamentos(fichaComCondicaoAprovada(f))),
         onCorrigirQuantidades&&f.precisa_equipamento&&h('button',{className:'btn btn-secondary btn-sm',onClick:onCorrigirQuantidades},'Corrigir quantidades'),
         f.observacoes && h('div', { style: { marginTop: 12 } },
           h('div', { className: 'section-title' }, 'Observações'),
@@ -3308,11 +3346,20 @@ function DetalheFicha({ ficha, onClose, onCorrigirQuantidades, onPrazoContratoSa
           h('tbody', null,
             ETAPAS.map(e => {
               const ap = (f.ficha_aprovacoes || []).find(a => a.etapa === e.key) || {};
-              return h('tr', { key: e.key },
-                h('td', { className: 'strong' }, e.label),
-                h('td', null, ehParecerContrario(ap) ? h('span', { className: 'badge badge-red' }, 'parecer contrário') : badgeStatus(ap.status || 'aguardando')),
-                h('td', { className: 'mono' }, fmtData(ap.decidido_em)),
-                h('td', null, ap.observacao || '—'));
+              const abre = e.key === 'diretoria' && !!decisao;
+              return h(React.Fragment, { key: e.key },
+                h('tr', abre ? { style: { cursor: 'pointer' }, onClick: () => setVerDiretoria(v => !v) } : null,
+                  h('td', { className: 'strong' }, abre
+                    ? h('button', { type: 'button', 'aria-expanded': verDiretoria, title: 'Ver o que a Diretoria aprovou',
+                        style: { background: 'none', border: 0, padding: 0, font: 'inherit', color: 'inherit', cursor: 'pointer', textAlign: 'left' } },
+                        e.label, h('span', { style: { display: 'block', fontSize: 12, fontWeight: 500, color: 'var(--accent)' } },
+                          verDiretoria ? '▴ Ocultar decisão' : '▾ Ver o que foi aprovado'))
+                    : e.label),
+                  h('td', null, ehParecerContrario(ap) ? h('span', { className: 'badge badge-red' }, 'parecer contrário') : badgeStatus(ap.status || 'aguardando')),
+                  h('td', { className: 'mono' }, fmtData(ap.decidido_em)),
+                  h('td', null, ap.observacao || '—')),
+                abre && verDiretoria && h('tr', null,
+                  h('td', { colSpan: 4, style: { background: 'var(--bg-input)' } }, blocoDecisaoDiretoria(f))));
             })))),
       reenvios.length>0&&h('div',{style:{marginTop:12}},
         h('div',{className:'section-title'},'Histórico de reenvios'),
