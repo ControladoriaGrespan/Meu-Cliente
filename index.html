@@ -14731,10 +14731,11 @@ function PaginaPedidos({ profile }) {
 
 // =====================================================================
 // PAGINA: PREVISÃO DE VENDAS (Administração de Vendas)
-// Sugere os pedidos do período pela média dos últimos 3 pedidos de cada cliente no mesmo dia de rota.
+// Sugere os pedidos pela base escolhida (último pedido ou média dos 2 ou 3 últimos) de cada cliente no mesmo dia de rota.
 // Pode ser gerada por período (um CSV por dia) ou por uma rota (um CSV da rota), com a mesma regra de média.
 // Não grava pedido: só mostra em tela e gera o CSV no mesmo formato do CSV de pedidos.
 // =====================================================================
+const BASES_PREVISAO=[[1,'Último pedido','_ULTIMO_PEDIDO'],[2,'Média dos últimos 2 pedidos','_MEDIA_2'],[3,'Média dos últimos 3 pedidos','_MEDIA_3']];
 function PaginaPrevisaoVendas({profile}){
   const toast=useToast();
   const iso=d=>d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');
@@ -14751,6 +14752,7 @@ function PaginaPrevisaoVendas({profile}){
   const [rotas,setRotas]=useState(null);
   const [rotaId,setRotaId]=useState('');
   const porRota=modo==='rota';
+  const [base,setBase]=useState(3);
   useEffect(()=>{
     if(!porRota||rotas)return;
     let ativo=true;
@@ -14798,7 +14800,7 @@ function PaginaPrevisaoVendas({profile}){
       const limite=[iso(new Date()),iso(vespera)].sort()[0];
       const porDia={};
       for(const dia of [...new Set(datas.map(diaSemana))]){
-        const {data,error}=await sb.rpc('mc_previsao_vendas',{p_dia:dia,p_ate:limite});
+        const {data,error}=await sb.rpc('mc_previsao_vendas',{p_dia:dia,p_ate:limite,p_pedidos:base});
         if(error)throw error;
         porDia[dia]=montar(data);
       }
@@ -14810,7 +14812,7 @@ function PaginaPrevisaoVendas({profile}){
         if(!data||data.length<1000)break;
       }
       const dias=datas.map(d=>({data:d,dia:diaSemana(d),lancados:lancados[d]||0,...porDia[diaSemana(d)]}));
-      setPrevia({de,ate,limite,dias,porDia});
+      setPrevia({base,de,ate,limite,dias,porDia});
       const total=dias.reduce((v,d)=>v+d.pedidos.length,0);
       toast(total?num(total)+' pedido(s) previstos no período.':'Nenhum pedido previsto: não há rota com histórico nos dias escolhidos.',total?'success':'info');
     }catch(e){console.error('Previsão de vendas:',e);toast('Previsão não gerada: '+(e?.message||String(e)),'error');}
@@ -14825,14 +14827,14 @@ function PaginaPrevisaoVendas({profile}){
       const limite=iso(new Date()),dia=Number(rota.dia_semana);
       const [vinculos,prev]=await Promise.all([
         sb.from('cliente_rotas').select('cliente_id').eq('rota_id',rota.id),
-        sb.rpc('mc_previsao_vendas',{p_dia:dia,p_ate:limite})]);
+        sb.rpc('mc_previsao_vendas',{p_dia:dia,p_ate:limite,p_pedidos:base})]);
       if(vinculos.error)throw vinculos.error;
       if(prev.error)throw prev.error;
       const daRota=new Set((vinculos.data||[]).map(v=>v.cliente_id));
       const clientes=(prev.data||[]).filter(c=>daRota.has(c.cliente_id)),m=montar(clientes);
       // Cliente em duas rotas do mesmo dia: o pedido previsto é o mesmo e sai no CSV das duas.
       const repetidos=m.pedidos.filter(p=>String(p.rota).includes(' / '));
-      setPrevia({limite,rota,repetidos,clientes:clientes.length,porDia:{[dia]:m},dias:[{data:rota.id,dia,lancados:0,rota,...m}]});
+      setPrevia({base,limite,rota,repetidos,clientes:clientes.length,porDia:{[dia]:m},dias:[{data:rota.id,dia,lancados:0,rota,...m}]});
       if(m.pedidos.length)setAberto(rota.id);
       toast(m.pedidos.length?num(m.pedidos.length)+' pedido(s) previstos na rota '+rota.nome+'.':'Nenhum pedido previsto: a rota não tem clientes com histórico neste dia.',m.pedidos.length?'success':'info');
     }catch(e){console.error('Previsão por rota:',e);toast('Previsão não gerada: '+(e?.message||String(e)),'error');}
@@ -14842,7 +14844,7 @@ function PaginaPrevisaoVendas({profile}){
     const cabecalho=['Código do Cliente','Loja do Cliente','Código do Produto','Quantidade Vendida','Código da Operação','Código da TES'];
     const linhas=[...d.pedidos].sort((a,b)=>a.codigo.localeCompare(b.codigo)||a.loja.localeCompare(b.loja))
       .flatMap(p=>p.itens.map(i=>[p.codigo,p.loja,i.codigo,String(i.qtd).replace('.',','),'01',String(i.tes).trim()]));
-    downloadCsv('PREVISAO_TOTVS_'+(d.rota?'ROTA_'+nomePdf(d.rota.nome)+'_'+nomePdf(DIAS[d.dia]):d.data),cabecalho,linhas);
+    downloadCsv('PREVISAO_TOTVS_'+(d.rota?'ROTA_'+nomePdf(d.rota.nome)+'_'+nomePdf(DIAS[d.dia]):d.data)+BASES_PREVISAO.find(b=>b[0]===previa.base)[2],cabecalho,linhas);
   }
   const comPedido=(previa?.dias||[]).filter(d=>d.pedidos.length);
   async function baixarTodos(){
@@ -14868,10 +14870,12 @@ function PaginaPrevisaoVendas({profile}){
       h('tbody',null,itens.map((f,i)=>h('tr',{key:i},h('td',null,DIAS[f.dia]),h('td',null,f.rota),h('td',null,f.cliente),comMotivo&&h('td',null,f.motivo)))))));
   return h('div',null,
     h('div',{className:'page-head'},h('div',null,h('div',{className:'page-title'},'Previsão de Vendas'),
-      h('div',{className:'page-sub'},'Sugere os pedidos pela média dos últimos 3 pedidos de cada cliente no mesmo dia de rota. Gere por período (um CSV por dia) ou por rota. Não cria pedidos no sistema.'))),
+      h('div',{className:'page-sub'},'Sugere os pedidos pelo histórico de cada cliente no mesmo dia de rota: último pedido ou média dos últimos 2 ou 3. Gere por período (um CSV por dia) ou por rota. Não cria pedidos no sistema.'))),
     h('div',{className:'card',style:{display:'flex',gap:12,alignItems:'flex-end',flexWrap:'wrap',marginBottom:16}},
       h(Campo,{label:'Gerar por'},h('select',{className:'form-input','aria-label':'Gerar por',value:modo,disabled:gerando||baixando,onChange:e=>{setModo(e.target.value);setPrevia(null);setAberto('');}},
         h('option',{value:'periodo'},'Período'),h('option',{value:'rota'},'Rota'))),
+      h(Campo,{label:'Calcular com'},h('select',{className:'form-input','aria-label':'Calcular com',value:base,disabled:gerando||baixando,onChange:e=>{setBase(Number(e.target.value));setPrevia(null);setAberto('');}},
+        BASES_PREVISAO.map(([n,rotulo])=>h('option',{key:n,value:n},rotulo)))),
       !porRota&&h(Campo,{label:'Data De'},h('input',{type:'date',className:'form-input',value:de,disabled:gerando,onChange:e=>{setDe(e.target.value);setPrevia(null);}})),
       !porRota&&h(Campo,{label:'Data Até'},h('input',{type:'date',className:'form-input',value:ate,disabled:gerando,onChange:e=>{setAte(e.target.value);setPrevia(null);}})),
       porRota&&h(Campo,{label:'Rota'},h('select',{className:'form-input','aria-label':'Rota',style:{minWidth:260},value:rotaId,disabled:gerando||!rotas,onChange:e=>{setRotaId(e.target.value);setPrevia(null);}},
@@ -14900,15 +14904,15 @@ function PaginaPrevisaoVendas({profile}){
           h('b',null,'Pedidos previstos · '+(diaAberto.rota?diaAberto.rota.nome+' - '+DIAS[diaAberto.dia]:DIAS[diaAberto.dia]+' '+br(diaAberto.data))+' ('+visiveis.length+')'),
           h('input',{className:'form-input',style:{maxWidth:280},placeholder:'Buscar cliente, código ou rota',value:busca,onChange:e=>setBusca(e.target.value)})),
         h('div',{className:'table-wrap',style:{overflowX:'auto',maxHeight:560,overflowY:'auto'}},h('table',null,
-          h('thead',null,h('tr',null,['Cliente','Rota','Pedidos usados na média','Itens e quantidades'].map(t=>h('th',{key:t},t)))),
+          h('thead',null,h('tr',null,['Cliente','Rota',previa.base===1?'Pedido usado':'Pedidos usados na média','Itens e quantidades'].map(t=>h('th',{key:t},t)))),
           h('tbody',null,visiveis.map(p=>h('tr',{key:p.id},
             h('td',{style:{verticalAlign:'top'}},h('div',{style:{fontWeight:600}},p.nome),h('div',{className:'page-sub mono'},p.codigo+' / '+p.loja)),
             h('td',{style:{verticalAlign:'top'}},p.rota),
-            h('td',{style:{verticalAlign:'top'}},h('span',{className:'badge '+(p.n>=3?'badge-green':'badge-yellow')},p.n+' de 3'),h('div',{className:'page-sub'},p.datas.map(br).join(', '))),
+            h('td',{style:{verticalAlign:'top'}},h('span',{className:'badge '+(p.n>=previa.base?'badge-green':'badge-yellow')},p.n+' de '+previa.base),h('div',{className:'page-sub'},p.datas.map(br).join(', '))),
             h('td',null,p.itens.map(i=>h('div',{key:i.codigo,style:{fontSize:12}},h('b',{className:'mono'},num(i.qtd)),' × '+i.codigo+' '+(i.descricao||''))))))))) ),
       lista('Fora do CSV: corrigir o cadastro',fora,true),
       lista('Clientes da rota sem pedido anterior neste dia',semHist,false),
-      h('div',{className:'page-sub',style:{marginTop:12}},'Média calculada com pedidos até '+br(previa.limite)+'. A soma de cada item é dividida pelo número de pedidos usados e arredondada, com mínimo de 1. Bonificações não entram.')));
+      h('div',{className:'page-sub',style:{marginTop:12}},(previa.base===1?'Quantidades do último pedido de cada cliente até '+br(previa.limite)+', sem média.':'Média dos últimos '+previa.base+' pedidos até '+br(previa.limite)+'. A soma de cada item é dividida pelo número de pedidos usados e arredondada, com mínimo de 1.')+' Bonificações não entram.')));
 }
 
 // =====================================================================
