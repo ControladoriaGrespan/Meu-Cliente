@@ -12068,7 +12068,10 @@ function PaginaVisitasTecnicas({ profile, visao }) {
     if(error)return toast('Ausência não retirada: '+error.message,'error');
     toast('Ausência retirada.','success');carregarListaAusencias();carregar();
   }
-  const podeEditarVisita=v=>!!(lider&&!emPreview&&v&&!v.substitui_visita_id&&v.data_visita>=hojeISO&&v.status==='agendada'&&!v.checkin_em&&!v.checkout_em&&agendasSemana.some(a=>a.id===v.agenda_semana_id&&a.lider_id===profile.id&&a.origem_papel==='lider_tec_panificacao'));
+  // Semana aprovada que já tem check-in: a edição troca só a visita, no mesmo dia, e só ela vai para aprovação.
+  const semanaIniciada=v=>!!v&&agendasSemana.some(a=>a.id===v.agenda_semana_id&&a.status==='aprovada')&&
+    visitas.some(x=>x.agenda_semana_id===v.agenda_semana_id&&(x.checkin_em||x.checkout_em||x.status==='em_andamento'));
+  const podeEditarVisita=v=>!!(lider&&!emPreview&&v&&(!v.substitui_visita_id||semanaIniciada(v))&&v.data_visita>=hojeISO&&v.status==='agendada'&&!v.checkin_em&&!v.checkout_em&&agendasSemana.some(a=>a.id===v.agenda_semana_id&&a.lider_id===profile.id&&a.origem_papel==='lider_tec_panificacao'));
   const podeCancelarAtendimento=v=>!!(lider&&!emPreview&&v?.status==='agendada'&&!v.checkin_em&&!v.checkout_em&&
     agendasSemana.some(a=>a.id===v.agenda_semana_id&&a.lider_id===profile.id&&a.origem_papel==='lider_tec_panificacao'));
   async function cancelarAtendimento(v){
@@ -12126,7 +12129,7 @@ function PaginaVisitasTecnicas({ profile, visao }) {
     setSalvando(false);
     if(error)return toast('Não foi possível editar: '+error.message,'error');
     setForm(null);setEditandoVisita(null);setBuscaCliente('');setClientes([]);
-    toast(data?.reanalisada?'Agenda reenviada para aprovação do Supervisor.':'Visita alterada na agenda Criada.','success');carregar();
+    toast(data?.substituida?'Visita alterada e enviada para aprovação do Supervisor. O restante da semana continua aprovado.':data?.reanalisada?'Agenda reenviada para aprovação do Supervisor.':'Visita alterada na agenda Criada.','success');carregar();
   }
   const agendasDevolvidas=lider?agendasParaAprovar.filter(a=>a.status==='devolvida'&&a.origem_papel==='lider_tec_panificacao'&&a.lider_id===profile.id):[];
   const minhaFilaAgendas=agendasParaAprovar.filter(a=>a.status==='pendente'&&(
@@ -12630,16 +12633,18 @@ function PaginaVisitasTecnicas({ profile, visao }) {
       onClose:()=>{setForm(null);setEditandoVisita(null);},acoes:[
       h('button',{className:'btn btn-secondary',disabled:salvando,onClick:()=>{setForm(null);setEditandoVisita(null);}},'Cancelar'),
       h('button',{className:'btn btn-primary',disabled:salvando,onClick:editandoVisita?salvarEdicaoVisita:gravar},
-        salvando?'Salvando...':editandoVisita?'Salvar e reenviar aprovação':'Salvar visita')]},
+        salvando?'Salvando...':editandoVisita?(semanaIniciada(editandoVisita)?'Salvar e enviar para aprovação':'Salvar e reenviar aprovação'):'Salvar visita')]},
       h('div',{className:'form-grid'},
         h('div',{style:{gridColumn:'1/-1'}},h('b',null,editandoVisita?'Participante (fixo)':'Participantes do atendimento'),
           equipeParticipantes.filter(u=>!editandoVisita||u.id===editandoVisita.tecnico_id).map(u=>h('label',{key:u.id,style:{display:'inline-flex',gap:6,alignItems:'center',margin:8}},
             h('input',{type:'checkbox',disabled:!!editandoVisita,checked:participantes.includes(u.id),onChange:e=>setParticipantes(old=>e.target.checked?[...old,u.id]:old.filter(id=>id!==u.id))}),u.nome+' ('+(ROLE_LABELS[u.papel]||u.papel)+')'))),
-        editandoVisita&&h('div',{style:{gridColumn:'1/-1',fontSize:12,color:'#9a3412'}},'Alterações em agenda já enviada serão submetidas novamente ao Supervisor.'),
+        editandoVisita&&h('div',{style:{gridColumn:'1/-1',fontSize:12,color:'#9a3412'}},semanaIniciada(editandoVisita)
+          ?'Esta semana já foi iniciada: somente esta visita irá para aprovação do Supervisor, e a alteração vale para o mesmo dia. O check-in fica liberado após a aprovação.'
+          :'Alterações em agenda já enviada serão submetidas novamente ao Supervisor.'),
         supervisor&&h('div',{style:{gridColumn:'1/-1',fontSize:12,color:'var(--text-muted)'}},'O Supervisor agenda sua equipe; a agenda normal será enviada ao Coordenador Técnico para aprovação. Exceções territoriais exigem justificativa.'),
         !editandoVisita&&(supervisor||adminReal)&&h(Campo,{label:'Tipo de agendamento'},h('label',null,h('input',{type:'checkbox',checked:excecao,onChange:e=>{setExcecao(e.target.checked);setClientes([]);setBuscaCliente('');setForm(f=>({...f,cliente_id:''}));}}),' Exceção — fora da carteira comercial')),
         excecao&&h(Campo,{label:'Justificativa da exceção'},h('textarea',{className:'form-input',value:justificativaExcecao,onChange:e=>setJustificativaExcecao(e.target.value)})),
-        h(Campo,{label:'Data'},h('input',{type:'date',className:'form-input',value:form.data_visita,onChange:e=>setForm(x=>({...x,data_visita:e.target.value}))})),
+        h(Campo,{label:'Data'},h('input',{type:'date',className:'form-input',disabled:semanaIniciada(editandoVisita),value:form.data_visita,onChange:e=>setForm(x=>({...x,data_visita:e.target.value}))})),
         h(Campo,{label:'Horário início'},h('input',{type:'time',className:'form-input',value:form.hora_inicio,onChange:e=>setForm(x=>({...x,hora_inicio:e.target.value}))})),
         h(Campo,{label:'Horário fim'},h('input',{className:'form-input',type:'time',value:form.hora_fim||'10:00',onChange:e=>{setForm(x=>({...x,hora_fim:e.target.value}));setDuracao(paraMin(e.target.value)-paraMin(form.hora_inicio));}})),
         h(Campo,{label:'Tipo de atendimento'},h('select',{className:'form-select',value:tipoAtendimento,onChange:e=>setTipoAtendimento(e.target.value)},h('option',{value:'producao'},'Produção'),h('option',{value:'treinamento'},'Treinamento'))),
