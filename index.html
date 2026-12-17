@@ -12072,8 +12072,10 @@ function PaginaVisitasTecnicas({ profile, visao }) {
   const semanaIniciada=v=>!!v&&agendasSemana.some(a=>a.id===v.agenda_semana_id&&a.status==='aprovada')&&
     visitas.some(x=>x.agenda_semana_id===v.agenda_semana_id&&(x.checkin_em||x.checkout_em||x.status==='em_andamento'));
   const podeEditarVisita=v=>!!(lider&&!emPreview&&v&&(!v.substitui_visita_id||semanaIniciada(v))&&v.data_visita>=hojeISO&&v.status==='agendada'&&!v.checkin_em&&!v.checkout_em&&agendasSemana.some(a=>a.id===v.agenda_semana_id&&a.lider_id===profile.id&&a.origem_papel==='lider_tec_panificacao'));
-  const podeCancelarAtendimento=v=>!!(lider&&!emPreview&&v?.status==='agendada'&&!v.checkin_em&&!v.checkout_em&&
-    agendasSemana.some(a=>a.id===v.agenda_semana_id&&a.lider_id===profile.id&&a.origem_papel==='lider_tec_panificacao'));
+  // Sem check-in, inclusive atrasada: Líder da agenda, Supervisor responsável ou Administrador.
+  const podeCancelarAtendimento=v=>!!(!emPreview&&v?.status==='agendada'&&!v.checkin_em&&!v.checkout_em&&
+    agendasSemana.some(a=>a.id===v.agenda_semana_id&&(adminReal||(supervisor&&a.supervisor_id===profile.id)||
+      (lider&&a.lider_id===profile.id&&a.origem_papel==='lider_tec_panificacao'))));
   async function cancelarAtendimento(v){
     if(!podeCancelarAtendimento(v)||salvando||!window.confirm('Cancelar apenas este atendimento? Ele será retirado da agenda do técnico.'))return;
     setSalvando(true);
