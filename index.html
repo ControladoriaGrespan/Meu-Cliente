@@ -6491,6 +6491,15 @@ function PaginaMeuPerfil({ profile, onProfileUpdated }) {
 // PAGINA: CLIENTES
 // =====================================================================
 
+// Supervisores ATIVOS vinculados à Adm. de Vendas. Vínculo com Supervisor inativo não restringe a carteira.
+async function supervisoresDaAdm(admId) {
+  const {data:carteira}=await sb.from('adm_vendas_supervisores').select('supervisor_id').eq('adm_vendas_id',admId);
+  const ids=(carteira||[]).map(x=>x.supervisor_id);
+  if(!ids.length)return [];
+  const {data,error}=await sb.from('usuarios').select('id').in('id',ids).eq('ativo',true);
+  return error?ids:(data||[]).map(x=>x.id);
+}
+
 async function vendedoresVisiveis(profile) {
   if (!profile) return [];
   if (profile.papel === 'vendedor') return [profile.id];
@@ -6509,9 +6518,8 @@ async function vendedoresVisiveis(profile) {
   }
 
   if (profile.papel === 'adm_vendas') {
-    const {data:carteira}=await sb.from('adm_vendas_supervisores').select('supervisor_id').eq('adm_vendas_id',profile.id);
-    const supIds=(carteira||[]).map(x=>x.supervisor_id);
-    // Sem Supervisor vinculado: enxerga tudo (mesma regra do banco em pode_ver_cliente_modular).
+    const supIds=await supervisoresDaAdm(profile.id);
+    // Sem Supervisor ativo vinculado: enxerga tudo (mesma regra do banco em pode_ver_cliente_modular).
     if(!supIds.length)return null;
     const {data}=await sb.from('usuarios').select('id').eq('papel','vendedor').in('supervisor_id',supIds).eq('ativo',true);
     return (data||[]).map(x=>x.id);
@@ -8054,8 +8062,7 @@ function DashboardComercialV38({profile,visao,modulo}) {
       const {data:ss}=await sb.from('usuarios').select('id,nome').eq('papel','supervisor').eq('coordenador_id',profile.id).eq('ativo',true);
       setSupervisores(ss||[]); supIds=(ss||[]).map(x=>x.id);
     } else if(visao==='adm_vendas'){
-      const {data:cart}=await sb.from('adm_vendas_supervisores').select('supervisor_id').eq('adm_vendas_id',profile.id);
-      supIds=(cart||[]).map(x=>x.supervisor_id);
+      supIds=await supervisoresDaAdm(profile.id);
       if(supIds.length){
         const {data:ss}=await sb.from('usuarios').select('id,nome').in('id',supIds).eq('ativo',true).order('nome');
         setSupervisores(ss||[]);
@@ -8310,8 +8317,7 @@ function PaginaDashboard({ profile, visao, ehPreview, modulo }) {
       if(modulo==='administracao_vendas'){
         let qs=sb.from('usuarios').select('id,nome').eq('papel','supervisor').eq('ativo',true);
         if(visao==='adm_vendas'){
-          const {data:cart}=await sb.from('adm_vendas_supervisores').select('supervisor_id').eq('adm_vendas_id',profile.id);
-          const sid=(cart||[]).map(x=>x.supervisor_id);
+          const sid=await supervisoresDaAdm(profile.id);
           if(sid.length)qs=qs.in('id',sid); // sem vínculo: todos os Supervisores
         }
         const {data:sups}=await qs;
@@ -12694,6 +12700,7 @@ function PaginaRotas({ profile, visao }) {
   const [paginaRotas, setPaginaRotas] = useState(0);
   const TAM_PAGINA_ROTAS = 15;
   const [clientesCarregadosRotas, setClientesCarregadosRotas] = useState(false);
+  const carregandoClientesRotas = useRef(false);
   const [mostrarInativas, setMostrarInativas] = useState(false);
   const [alterandoStatusRota, setAlterandoStatusRota] = useState(null);
   const [clientes, setClientes] = useState([]);
@@ -12827,22 +12834,27 @@ function PaginaRotas({ profile, visao }) {
   }
 
   async function abrirClientes(rota) {
-    if (!clientesCarregadosRotas) {
-      try {
-        const lista = await buscarClientesParaRota();
-        setClientes(lista);
-        setClientesCarregadosRotas(true);
-      } catch (e) { toast('Erro ao carregar clientes: ' + e.message, 'error'); }
-    }
-    const { data } = await sb.from('cliente_rotas')
+    const { data, error } = await sb.from('cliente_rotas')
       .select('id, cliente_id, ordem_entrega, clientes(razao_social, nome_fantasia, cnpj_cpf, codigo_totvs, cidade, vendedor_id)')
       .eq('rota_id', rota.id).order('ordem_entrega');
+    if (error) return toast('Erro ao abrir os clientes da rota: ' + error.message, 'error');
     const ids = await vendedoresVisiveis(profile);
     const permitido = Array.isArray(ids) ? new Set(ids) : null;
     setVinculados((data || []).filter(v => !permitido || (v.clientes && permitido.has(v.clientes.vendedor_id))));
     setModalClientes(rota);
     setClienteAdd('');
     setBuscaCodigoRota('');
+    // A lista para adicionar clientes é grande: carrega depois de abrir a janela, sem segurar a tela.
+    if (!clientesCarregadosRotas && !carregandoClientesRotas.current) {
+      carregandoClientesRotas.current = true;
+      try {
+        const lista = await buscarClientesParaRota();
+        const ja = new Set(lista.map(c => c.id));
+        setClientes(prev => [...lista, ...prev.filter(c => !ja.has(c.id))]);
+        setClientesCarregadosRotas(true);
+      } catch (e) { toast('Erro ao carregar clientes: ' + e.message, 'error'); }
+      finally { carregandoClientesRotas.current = false; }
+    }
   }
 
   async function localizarClienteCodigoRota() {
@@ -12918,7 +12930,7 @@ function PaginaRotas({ profile, visao }) {
       h('div', { style: { display: 'flex', gap: 8, marginBottom: 16, flexWrap: 'wrap' } },
         h('div', { style: { flex: 1, minWidth: 200 } },
           h(SearchSelect, {
-            value: clienteAdd, placeholder: 'Buscar por código, razão social, fantasia, cidade, vendedor ou supervisor...',
+            value: clienteAdd, placeholder: clientesCarregadosRotas ? 'Buscar por código, razão social, fantasia, cidade, vendedor ou supervisor...' : 'Carregando clientes para busca...',
             onChange: v => setClienteAdd(v), mostrarCliente: true,
             items: clientes.filter(c => !vinculados.some(v => v.cliente_id === c.id))
               .map(c => {
