@@ -14732,7 +14732,8 @@ function PaginaPedidos({ profile }) {
 // =====================================================================
 // PAGINA: PREVISÃO DE VENDAS (Administração de Vendas)
 // Sugere os pedidos do período pela média dos últimos 3 pedidos de cada cliente no mesmo dia de rota.
-// Não grava pedido: só mostra em tela e gera um CSV por dia, no mesmo formato do CSV de pedidos.
+// Pode ser gerada por período (um CSV por dia) ou por uma rota (um CSV da rota), com a mesma regra de média.
+// Não grava pedido: só mostra em tela e gera o CSV no mesmo formato do CSV de pedidos.
 // =====================================================================
 function PaginaPrevisaoVendas({profile}){
   const toast=useToast();
@@ -14746,6 +14747,20 @@ function PaginaPrevisaoVendas({profile}){
   const [previa,setPrevia]=useState(null);
   const [aberto,setAberto]=useState('');
   const [busca,setBusca]=useState('');
+  const [modo,setModo]=useState('periodo');
+  const [rotas,setRotas]=useState(null);
+  const [rotaId,setRotaId]=useState('');
+  const porRota=modo==='rota';
+  useEffect(()=>{
+    if(!porRota||rotas)return;
+    let ativo=true;
+    sb.from('rotas').select('id,nome,dia_semana').eq('ativo',true).order('dia_semana').order('nome').then(({data,error})=>{
+      if(!ativo)return;
+      if(error)toast('Não foi possível carregar as rotas: '+error.message,'error');
+      else setRotas(data||[]);
+    });
+    return()=>{ativo=false;};
+  },[modo]);
   if(!['adm_vendas','gestao_adm_vendas','admin'].includes(profile.papel))return h('div',{className:'card'},'Acesso restrito à Administração de Vendas.');
 
   function montar(lista){
@@ -14801,11 +14816,33 @@ function PaginaPrevisaoVendas({profile}){
     }catch(e){console.error('Previsão de vendas:',e);toast('Previsão não gerada: '+(e?.message||String(e)),'error');}
     finally{setGerando(false);}
   }
+  async function gerarRota(){
+    const rota=(rotas||[]).find(r=>r.id===rotaId);
+    if(gerando)return;
+    if(!rota)return toast('Escolha a rota.','error');
+    setGerando(true);setPrevia(null);setAberto('');setBusca('');
+    try{
+      const limite=iso(new Date()),dia=Number(rota.dia_semana);
+      const [vinculos,prev]=await Promise.all([
+        sb.from('cliente_rotas').select('cliente_id').eq('rota_id',rota.id),
+        sb.rpc('mc_previsao_vendas',{p_dia:dia,p_ate:limite})]);
+      if(vinculos.error)throw vinculos.error;
+      if(prev.error)throw prev.error;
+      const daRota=new Set((vinculos.data||[]).map(v=>v.cliente_id));
+      const clientes=(prev.data||[]).filter(c=>daRota.has(c.cliente_id)),m=montar(clientes);
+      // Cliente em duas rotas do mesmo dia: o pedido previsto é o mesmo e sai no CSV das duas.
+      const repetidos=m.pedidos.filter(p=>String(p.rota).includes(' / '));
+      setPrevia({limite,rota,repetidos,clientes:clientes.length,porDia:{[dia]:m},dias:[{data:rota.id,dia,lancados:0,rota,...m}]});
+      if(m.pedidos.length)setAberto(rota.id);
+      toast(m.pedidos.length?num(m.pedidos.length)+' pedido(s) previstos na rota '+rota.nome+'.':'Nenhum pedido previsto: a rota não tem clientes com histórico neste dia.',m.pedidos.length?'success':'info');
+    }catch(e){console.error('Previsão por rota:',e);toast('Previsão não gerada: '+(e?.message||String(e)),'error');}
+    finally{setGerando(false);}
+  }
   function baixarDia(d){
     const cabecalho=['Código do Cliente','Loja do Cliente','Código do Produto','Quantidade Vendida','Código da Operação','Código da TES'];
     const linhas=[...d.pedidos].sort((a,b)=>a.codigo.localeCompare(b.codigo)||a.loja.localeCompare(b.loja))
       .flatMap(p=>p.itens.map(i=>[p.codigo,p.loja,i.codigo,String(i.qtd).replace('.',','),'01',String(i.tes).trim()]));
-    downloadCsv('PREVISAO_TOTVS_'+d.data,cabecalho,linhas);
+    downloadCsv('PREVISAO_TOTVS_'+(d.rota?'ROTA_'+nomePdf(d.rota.nome)+'_'+nomePdf(DIAS[d.dia]):d.data),cabecalho,linhas);
   }
   const comPedido=(previa?.dias||[]).filter(d=>d.pedidos.length);
   async function baixarTodos(){
@@ -14831,16 +14868,26 @@ function PaginaPrevisaoVendas({profile}){
       h('tbody',null,itens.map((f,i)=>h('tr',{key:i},h('td',null,DIAS[f.dia]),h('td',null,f.rota),h('td',null,f.cliente),comMotivo&&h('td',null,f.motivo)))))));
   return h('div',null,
     h('div',{className:'page-head'},h('div',null,h('div',{className:'page-title'},'Previsão de Vendas'),
-      h('div',{className:'page-sub'},'Sugere os pedidos do período pela média dos últimos 3 pedidos de cada cliente no mesmo dia de rota. Não cria pedidos no sistema.'))),
+      h('div',{className:'page-sub'},'Sugere os pedidos pela média dos últimos 3 pedidos de cada cliente no mesmo dia de rota. Gere por período (um CSV por dia) ou por rota. Não cria pedidos no sistema.'))),
     h('div',{className:'card',style:{display:'flex',gap:12,alignItems:'flex-end',flexWrap:'wrap',marginBottom:16}},
-      h(Campo,{label:'Data De'},h('input',{type:'date',className:'form-input',value:de,disabled:gerando,onChange:e=>{setDe(e.target.value);setPrevia(null);}})),
-      h(Campo,{label:'Data Até'},h('input',{type:'date',className:'form-input',value:ate,disabled:gerando,onChange:e=>{setAte(e.target.value);setPrevia(null);}})),
-      h('button',{className:'btn btn-primary',disabled:gerando||!de||!ate,onClick:gerar,style:{marginBottom:12}},gerando?'Gerando...':'Gerar previsão'),
-      previa&&h('button',{className:'btn btn-secondary',disabled:baixando||!comPedido.length,onClick:baixarTodos,style:{marginBottom:12}},baixando?'Gerando arquivos...':'↓ Baixar todos os CSV ('+comPedido.length+')')),
+      h(Campo,{label:'Gerar por'},h('select',{className:'form-input','aria-label':'Gerar por',value:modo,disabled:gerando||baixando,onChange:e=>{setModo(e.target.value);setPrevia(null);setAberto('');}},
+        h('option',{value:'periodo'},'Período'),h('option',{value:'rota'},'Rota'))),
+      !porRota&&h(Campo,{label:'Data De'},h('input',{type:'date',className:'form-input',value:de,disabled:gerando,onChange:e=>{setDe(e.target.value);setPrevia(null);}})),
+      !porRota&&h(Campo,{label:'Data Até'},h('input',{type:'date',className:'form-input',value:ate,disabled:gerando,onChange:e=>{setAte(e.target.value);setPrevia(null);}})),
+      porRota&&h(Campo,{label:'Rota'},h('select',{className:'form-input','aria-label':'Rota',style:{minWidth:260},value:rotaId,disabled:gerando||!rotas,onChange:e=>{setRotaId(e.target.value);setPrevia(null);}},
+        h('option',{value:''},rotas?'Selecione a rota':'Carregando rotas...'),
+        [...new Set((rotas||[]).map(r=>r.dia_semana))].map(dia=>h('optgroup',{key:dia,label:DIAS[dia]},
+          rotas.filter(r=>r.dia_semana===dia).map(r=>h('option',{key:r.id,value:r.id},r.nome+' - '+DIAS[dia])))))),
+      h('button',{className:'btn btn-primary',disabled:gerando||(porRota?!rotaId:!de||!ate),onClick:porRota?gerarRota:gerar,style:{marginBottom:12}},gerando?'Gerando...':'Gerar previsão'),
+      previa&&porRota&&h('button',{className:'btn btn-secondary',disabled:!comPedido.length,onClick:()=>baixarDia(comPedido[0]),style:{marginBottom:12}},'↓ Baixar CSV da rota'),
+      previa&&!porRota&&h('button',{className:'btn btn-secondary',disabled:baixando||!comPedido.length,onClick:baixarTodos,style:{marginBottom:12}},baixando?'Gerando arquivos...':'↓ Baixar todos os CSV ('+comPedido.length+')')),
     previa&&h(React.Fragment,null,
-      h('div',{className:'kpi-grid'},[['Pedidos previstos',num(soma('pedidos'))],['Quantidade',num(soma('qtd'))],['Peso (kg)',num(soma('kg'))],['Dias com pedido',comPedido.length+' de '+previa.dias.length]]
+      h('div',{className:'kpi-grid'},[['Pedidos previstos',num(soma('pedidos'))],['Quantidade',num(soma('qtd'))],['Peso (kg)',num(soma('kg'))],previa.rota?['Clientes na rota',num(previa.clientes)]:['Dias com pedido',comPedido.length+' de '+previa.dias.length]]
         .map(([l,v])=>h('div',{key:l,className:'kpi-card'},h('div',{className:'kpi-value'},v),h('div',{className:'kpi-label'},l)))),
-      h('div',{className:'card',style:{padding:0}},h('div',{className:'table-wrap',style:{overflowX:'auto'}},h('table',null,
+      previa.rota&&previa.repetidos.length>0&&h('div',{className:'card',role:'status',style:{borderColor:'var(--warning)'}},
+        h('b',null,previa.repetidos.length+' cliente(s) também estão em outra rota de '+DIAS[previa.rota.dia_semana]+'. '),
+        'O mesmo pedido sai no CSV das duas rotas; importe em apenas uma: '+previa.repetidos.slice(0,5).map(p=>p.codigo+' '+p.nome+' ('+p.rota+')').join('; ')+(previa.repetidos.length>5?'; e mais '+(previa.repetidos.length-5)+'.':'.')),
+      !previa.rota&&h('div',{className:'card',style:{padding:0}},h('div',{className:'table-wrap',style:{overflowX:'auto'}},h('table',null,
         h('thead',null,h('tr',null,['Data','Dia','Pedidos','Itens','Quantidade','Peso (kg)','Já lançados no sistema',''].map((t,i)=>h('th',{key:i},t)))),
         h('tbody',null,previa.dias.map(d=>h('tr',{key:d.data,style:aberto===d.data?{background:'var(--accent-subtle)'}:null},
           h('td',{className:'mono'},br(d.data)),h('td',null,DIAS[d.dia]),h('td',null,num(d.pedidos.length)),h('td',null,num(d.itens)),h('td',null,num(d.qtd)),h('td',null,num(d.kg)),
@@ -14850,7 +14897,7 @@ function PaginaPrevisaoVendas({profile}){
             h('button',{className:'btn btn-secondary btn-sm',onClick:()=>baixarDia(d)},'↓ CSV')):h('span',{className:'page-sub'},'Sem rota ou histórico')))))))),
       diaAberto&&h('div',{className:'card',style:{marginTop:14}},
         h('div',{style:{display:'flex',justifyContent:'space-between',gap:10,flexWrap:'wrap',alignItems:'center',marginBottom:10}},
-          h('b',null,'Pedidos previstos · '+DIAS[diaAberto.dia]+' '+br(diaAberto.data)+' ('+visiveis.length+')'),
+          h('b',null,'Pedidos previstos · '+(diaAberto.rota?diaAberto.rota.nome+' - '+DIAS[diaAberto.dia]:DIAS[diaAberto.dia]+' '+br(diaAberto.data))+' ('+visiveis.length+')'),
           h('input',{className:'form-input',style:{maxWidth:280},placeholder:'Buscar cliente, código ou rota',value:busca,onChange:e=>setBusca(e.target.value)})),
         h('div',{className:'table-wrap',style:{overflowX:'auto',maxHeight:560,overflowY:'auto'}},h('table',null,
           h('thead',null,h('tr',null,['Cliente','Rota','Pedidos usados na média','Itens e quantidades'].map(t=>h('th',{key:t},t)))),
