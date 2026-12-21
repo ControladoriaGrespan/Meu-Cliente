@@ -2338,6 +2338,75 @@ function Carregando({ texto }) {
 const COMODATO_LAYOUTS=[{fs:8.1,lh:3.65,gap:2,row:7,tab:7,cab:[15,8],ass:[19,14,12]}].concat(
   [8.1,7.7,7.3,7,6.7].flatMap(fs=>[[12,7,9],[12]].map(ass=>(
     {fs,lh:+(fs*.425).toFixed(2),gap:+(fs*.14).toFixed(2),row:+Math.max(4.4,fs*.68).toFixed(1),tab:Math.min(7,fs-.3),cab:[11,6],ass}))));
+const COMODATO_COLUNAS=['QTDE','DESCRIÇÃO','PATRIMÔNIO','CONDIÇÃO','NF'];
+const COMODATO_OBJETO='1. A COMODANTE, na qualidade de legítima proprietária do(s) bem(ns) abaixo relacionados, transfere-os neste ato, a título de comodato, o direito de uso e gozo à COMODATÁRIA, a qual se obriga a utilizá-los exclusivamente para acondicionar, armazenar e comercializar os produtos da COMODANTE, conservando-os como se lhe pertencessem:';
+// Cláusulas após a relação de bens: uma única fonte para o PDF e para o Word.
+const clausulasComodato=f=>[
+  ['sec','II – DO PRAZO'],
+  ['par','2. O prazo de vigência deste contrato será por tempo indeterminado, iniciando-se na data de assinatura, podendo ser rescindido a qualquer tempo, mediante prévia e expressa notificação de qualquer das partes.'],
+  ['par','3. A COMODATÁRIA deverá restituir os bens acima especificados nas mesmas condições em que os receberem, cuidando para que não sofram desgaste além dos decorrentes do uso normal, nem se alterem as características visuais (logomarcas, cores, números etc.), sob pena de responder por perdas e danos e ser constituído em mora, bem como por ela responder.'],
+  ['par','4. Os danos advindos do mau uso ou negligência na sua conservação serão suportados pela COMODATÁRIA, que arcará com todas as despesas para a devida recuperação do bem.'],
+  ['par','5. É vedado à COMODATÁRIA subcomodatar ou locar o bem objeto deste instrumento a terceiros, bem como ceder ou transferir o presente contrato sem prévia autorização, por escrito, da COMODANTE.'],
+  ['par','6. A COMODATÁRIA, durante a vigência deste instrumento, responsabilizar-se-á perante terceiros por danos decorrentes de eventuais acidentes que envolvam o equipamento, independentemente de ter ou não contratado seguro para tal fim.'],
+  ['par','7. Verificada a dificuldade para retirada dos equipamentos por obstáculo criado pela COMODATÁRIA, será esta responsável pelo pagamento de aluguel à COMODANTE, enquanto perdurar a situação de mora, nos termos do art. 582 do Código Civil, sem prejuízos de perdas e danos, lucros cessantes, juros legais, correção monetária e honorários advocatícios.'],
+  ['sec','III – DAS OBRIGAÇÕES'],
+  ['par','8. Em caso de turbação ou esbulho da posse do bem por atos de terceiros, a COMODATÁRIA deverá tomar as providências cabíveis a fim de cessar tais atos, bem como comunicar imediatamente tais fatos à COMODANTE.'],
+  ['par','9. A COMODATÁRIA deverá permitir a inspeção do equipamento sempre a COMODANTE solicitar.'],
+  ['par','10. Qualquer tolerância ou concessão das partes quanto ao cumprimento do disposto neste contrato constituir-se-á ato de mera liberalidade, não podendo ser considerado novação.'],
+  ['sec','VI – DA RESCISÃO'],
+  ['par','11. Além do previsto nos itens acima, a rescisão também poderá ocorrer nos seguintes casos:'],
+  ['par','a) atraso no pagamento pela COMODATÁRIA das faturas emitidas pelo COMODANTE;\nb) Falência e/ou recuperação judicial ou extrajudicial;\nc) Insolvência nos negócios, ainda que parcial;\nd) Fatos de responsabilidade da COMODATÁRIA que possam prejudicar o nome e a imagem da COMODANTE, seus produtos e/ou marca;\ne) Alteração do quadro societário, endereço ou da atividade comercial, trespasse do estabelecimento do COMODATÁRIO e/ou cessão dos direitos e obrigações deste contrato sem prévia comunicação e anuência expressa da COMODANTE;\nf) Utilização dos equipamentos para comercialização ou armazenagem de produtos de outras empresas;\ng) Diminuição da quantidade de produtos adquiridos mensalmente, conforme regras estabelecidas em Acordo Comercial, a qual passa a fazer parte do presente instrumento.'],
+  ['par',`h) Caso não atinja em 90 dias o consumo mínimo negociado de ${fmtNum(f.consumo_previsto||0)} pães franceses por dia.`],
+  ['par','12. Em qualquer caso que motive a rescisão contratual, a COMODATÁRIA atenderá ao prazo máximo de 15 (quinze) dias para disponibilizar os equipamentos para retirada pela COMODANTE. Tendo decorrido o prazo ou havendo a oposição de obstáculos à retirada, a COMODATÁRIA incorrerá em mora e responderá por perdas e danos.'],
+  ['sec','V – DA MULTA'],
+  ['par','Pelo descumprimento da presente avença, a parte infratora pagará, a título de multa não compensatória, o valor correspondente a 20% (vinte por cento) do total de bens comodatados, sem prejuízo do ressarcimento dos danos causados aos mesmos.'],
+  ['sec','VI – DA SUCESSÃO'],
+  ['par','O presente contrato obriga as partes, seus herdeiros e sucessores.'],
+  ['par','As partes elegem o foro da Comarca de Marília/SP, com exclusão de qualquer outro, por mais privilegiado que seja, para dirimir eventuais dúvidas ou litígios decorrentes deste contrato.'],
+  ['par','E assim, por estarem justas e contratadas, as partes assinam e rubricam o presente em 2 (duas) vias de igual teor, juntamente com as duas testemunhas abaixo.'],
+];
+// Comodato de Envio: o contrato só é gerado com patrimônio e NF de todos os equipamentos.
+const comodatoCampoVazio=v=>{const t=String(v==null?'':v).trim();return !t||/^[—\-]+$/.test(t);};
+const comodatoPendencias=itens=>(itens||[]).filter(it=>comodatoCampoVazio(it.patrimonio)||comodatoCampoVazio(it.nota_fiscal));
+const AVISO_COMODATO_PENDENTE='Preencha o patrimônio e a NF de todos os equipamentos para liberar o contrato.';
+// Mesmo documento em Word (.doc): mesmo texto e mesma tabela do PDF, na letra que o PDF usou para caber em uma página.
+function baixarComodatoWord(o,nomeArquivo){
+  const {ct,f,itens,abertura,dataTexto}=o;
+  let fs=7;
+  try{const i=COMODATO_LAYOUTS.findIndex(k=>desenharComodatoPDF(o,k).paginas===1);fs=i<0?8:Math.max(6.5,COMODATO_LAYOUTS[i].fs-.2);}catch(e){}
+  const esc=s=>String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+  const p=t=>'<p>'+esc(t).replace(/\n/g,'<br>')+'</p>';
+  const linhas=itens.map(it=>'<tr><td class="c">'+esc(String(it.quantidade||1).padStart(2,'0'))+'</td><td>'+esc(it.descricao||'')+'</td><td>'+esc(it.patrimonio||'—')+'</td><td>'+esc(it.condicao||'—')+'</td><td>'+esc(it.nota_fiscal||'—')+'</td></tr>').join('');
+  const corpo=`<html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:w="urn:schemas-microsoft-com:office:word" xmlns="http://www.w3.org/TR/REC-html40"><head><meta charset="utf-8"><title>Contrato de Comodato</title>
+<!--[if gte mso 9]><xml><w:WordDocument><w:View>Print</w:View><w:Zoom>100</w:Zoom></w:WordDocument></xml><![endif]-->
+<style>
+@page Section1{size:21cm 29.7cm;margin:1.1cm 1.4cm 1cm 1.4cm}
+div.Section1{page:Section1}
+body,p,td,th{font-family:Arial,sans-serif;font-size:${fs}pt;color:#111}
+p{margin:0 0 ${(fs*.4).toFixed(1)}pt 0;line-height:112%;text-align:justify}
+p.sec{font-weight:bold;margin-top:${(fs*.4).toFixed(1)}pt;text-align:left}
+h1{text-align:center;font-size:11pt;margin:4pt 0 6pt 0}
+table{width:100%;border-collapse:collapse}
+table.bens{margin:2pt 0 5pt 0}table.bens th,table.bens td{border:1px solid #888;padding:1.5pt 4pt;font-size:${Math.min(7,fs-.3).toFixed(1)}pt}
+table.bens th{background:#f2f2f2;text-align:center}td.c{text-align:center}
+table.topo td{border:0;padding:0;font-weight:bold;font-size:8pt}
+table.assin td{border:0;border-top:1px solid #333;text-align:center;font-size:7.5pt;padding-top:2pt}
+table.assin td.vao{border:0;width:3%}
+</style></head><body><div class="Section1">
+<table class="topo"><tr><td style="font-size:16pt;color:#b51e23">GRESPAN</td><td style="text-align:right">Contrato nº ${esc(ct.numero||'—')}<br>Acordo Comercial nº ${esc(f.acordo_comercial_numero||f.codigo||'—')}</td></tr></table>
+<h1>INSTRUMENTO PARTICULAR DE CONTRATO DE COMODATO</h1>
+${p(abertura)}<p class="sec">I – DO OBJETO</p>${p(COMODATO_OBJETO)}
+<table class="bens"><thead><tr>${COMODATO_COLUNAS.map((t,i)=>'<th style="width:'+[8,40,19,17,16][i]+'%">'+t+'</th>').join('')}</tr></thead><tbody>${linhas}</tbody></table>
+${clausulasComodato(f).map(([tipo,t])=>tipo==='sec'?'<p class="sec">'+esc(t)+'</p>':p(t)).join('')}
+<p style="text-align:right;margin-top:6pt">Marília-SP, ${esc(dataTexto)}.</p>
+<p>&nbsp;</p><p>&nbsp;</p>
+<table class="assin"><tr><td>Comodante</td><td class="vao">&nbsp;</td><td>Comodatária</td><td class="vao">&nbsp;</td><td>Testemunha 1</td><td class="vao">&nbsp;</td><td>Testemunha 2</td></tr></table>
+</div></body></html>`;
+  const blob=new Blob(['\ufeff',corpo],{type:'application/msword'});
+  const url=URL.createObjectURL(blob),a=document.createElement('a');
+  a.href=url;a.download=nomeArquivo;
+  document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1500);
+}
 function montarComodatoPDF(o){
   let ultimo=null;
   for(const k of COMODATO_LAYOUTS){
@@ -2368,42 +2437,20 @@ function desenharComodatoPDF(o,k){
   head();
   par(abertura);
   sec('I – DO OBJETO');
-  par('1. A COMODANTE, na qualidade de legítima proprietária do(s) bem(ns) abaixo relacionados, transfere-os neste ato, a título de comodato, o direito de uso e gozo à COMODATÁRIA, a qual se obriga a utilizá-los exclusivamente para acondicionar, armazenar e comercializar os produtos da COMODANTE, conservando-os como se lhe pertencessem:');
+  par(COMODATO_OBJETO);
   const rh=k.row,ty=rh/2+k.tab*0.125;
   if(y+rh+3+itens.length*rh>278)nova();
-  const c=[14,30,112,153,196];pdf.setFillColor(245);pdf.rect(c[0],y,182,rh,'F');pdf.setDrawColor(160);pdf.setFont('helvetica','bold');pdf.setFontSize(k.tab);
-  ['QTDE','DESCRIÇÃO','PATRIMÔNIO','CONDIÇÃO'].forEach((t,i)=>pdf.text(t,(c[i]+c[i+1])/2,y+ty,{align:'center'}));y+=rh;
+  const c=[14,28,100,134,165,196];pdf.setFillColor(245);pdf.rect(c[0],y,182,rh,'F');pdf.setDrawColor(160);pdf.setFont('helvetica','bold');pdf.setFontSize(k.tab);
+  COMODATO_COLUNAS.forEach((t,i)=>pdf.text(t,(c[i]+c[i+1])/2,y+ty,{align:'center'}));y+=rh;
   itens.forEach(it=>{
     if(y+rh>278)nova();pdf.setFont('helvetica','normal');pdf.setFontSize(k.tab);pdf.rect(c[0],y,182,rh);
-    pdf.line(c[1],y,c[1],y+rh);pdf.line(c[2],y,c[2],y+rh);pdf.line(c[3],y,c[3],y+rh);
-    pdf.text(String(it.quantidade||1).padStart(2,'0'),22,y+ty,{align:'center'});
-    pdf.text(pdf.splitTextToSize(String(it.descricao||''),78)[0],32,y+ty);
-    pdf.text(String(it.patrimonio||'—'),114,y+ty);pdf.text(String(it.condicao||'—'),155,y+ty);y+=rh;
+    [1,2,3,4].forEach(i=>pdf.line(c[i],y,c[i],y+rh));
+    pdf.text(String(it.quantidade||1).padStart(2,'0'),21,y+ty,{align:'center'});
+    pdf.text(pdf.splitTextToSize(String(it.descricao||''),69)[0],30,y+ty);
+    [[it.patrimonio,2,31],[it.condicao,3,28],[it.nota_fiscal,4,28]].forEach(([v,i,larg])=>pdf.text(pdf.splitTextToSize(String(v||'—'),larg)[0],c[i]+2,y+ty));y+=rh;
   });
-    y+=k.gap+2.5;sec('II – DO PRAZO');
-    [
-      '2. O prazo de vigência deste contrato será por tempo indeterminado, iniciando-se na data de assinatura, podendo ser rescindido a qualquer tempo, mediante prévia e expressa notificação de qualquer das partes.',
-      '3. A COMODATÁRIA deverá restituir os bens acima especificados nas mesmas condições em que os receberem, cuidando para que não sofram desgaste além dos decorrentes do uso normal, nem se alterem as características visuais (logomarcas, cores, números etc.), sob pena de responder por perdas e danos e ser constituído em mora, bem como por ela responder.',
-      '4. Os danos advindos do mau uso ou negligência na sua conservação serão suportados pela COMODATÁRIA, que arcará com todas as despesas para a devida recuperação do bem.',
-      '5. É vedado à COMODATÁRIA subcomodatar ou locar o bem objeto deste instrumento a terceiros, bem como ceder ou transferir o presente contrato sem prévia autorização, por escrito, da COMODANTE.',
-      '6. A COMODATÁRIA, durante a vigência deste instrumento, responsabilizar-se-á perante terceiros por danos decorrentes de eventuais acidentes que envolvam o equipamento, independentemente de ter ou não contratado seguro para tal fim.',
-      '7. Verificada a dificuldade para retirada dos equipamentos por obstáculo criado pela COMODATÁRIA, será esta responsável pelo pagamento de aluguel à COMODANTE, enquanto perdurar a situação de mora, nos termos do art. 582 do Código Civil, sem prejuízos de perdas e danos, lucros cessantes, juros legais, correção monetária e honorários advocatícios.'
-    ].forEach(x=>par(x));
-    sec('III – DAS OBRIGAÇÕES');
-    par('8. Em caso de turbação ou esbulho da posse do bem por atos de terceiros, a COMODATÁRIA deverá tomar as providências cabíveis a fim de cessar tais atos, bem como comunicar imediatamente tais fatos à COMODANTE.');
-    par('9. A COMODATÁRIA deverá permitir a inspeção do equipamento sempre a COMODANTE solicitar.');
-    par('10. Qualquer tolerância ou concessão das partes quanto ao cumprimento do disposto neste contrato constituir-se-á ato de mera liberalidade, não podendo ser considerado novação.');
-    sec('VI – DA RESCISÃO');
-    par('11. Além do previsto nos itens acima, a rescisão também poderá ocorrer nos seguintes casos:');
-    par('a) atraso no pagamento pela COMODATÁRIA das faturas emitidas pelo COMODANTE;\nb) Falência e/ou recuperação judicial ou extrajudicial;\nc) Insolvência nos negócios, ainda que parcial;\nd) Fatos de responsabilidade da COMODATÁRIA que possam prejudicar o nome e a imagem da COMODANTE, seus produtos e/ou marca;\ne) Alteração do quadro societário, endereço ou da atividade comercial, trespasse do estabelecimento do COMODATÁRIO e/ou cessão dos direitos e obrigações deste contrato sem prévia comunicação e anuência expressa da COMODANTE;\nf) Utilização dos equipamentos para comercialização ou armazenagem de produtos de outras empresas;\ng) Diminuição da quantidade de produtos adquiridos mensalmente, conforme regras estabelecidas em Acordo Comercial, a qual passa a fazer parte do presente instrumento.');
-    par(`h) Caso não atinja em 90 dias o consumo mínimo negociado de ${fmtNum(f.consumo_previsto||0)} pães franceses por dia.`);
-    par('12. Em qualquer caso que motive a rescisão contratual, a COMODATÁRIA atenderá ao prazo máximo de 15 (quinze) dias para disponibilizar os equipamentos para retirada pela COMODANTE. Tendo decorrido o prazo ou havendo a oposição de obstáculos à retirada, a COMODATÁRIA incorrerá em mora e responderá por perdas e danos.');
-    sec('V – DA MULTA');
-    par('Pelo descumprimento da presente avença, a parte infratora pagará, a título de multa não compensatória, o valor correspondente a 20% (vinte por cento) do total de bens comodatados, sem prejuízo do ressarcimento dos danos causados aos mesmos.');
-    sec('VI – DA SUCESSÃO');
-    par('O presente contrato obriga as partes, seus herdeiros e sucessores.');
-    par('As partes elegem o foro da Comarca de Marília/SP, com exclusão de qualquer outro, por mais privilegiado que seja, para dirimir eventuais dúvidas ou litígios decorrentes deste contrato.');
-    par('E assim, por estarem justas e contratadas, as partes assinam e rubricam o presente em 2 (duas) vias de igual teor, juntamente com as duas testemunhas abaixo.');
+  y+=k.gap+2.5;
+  clausulasComodato(f).forEach(([tipo,t])=>tipo==='sec'?sec(t):par(t));
   const [a1,a2,a3]=k.ass,umaLinha=k.ass.length===1;
   if(y+(umaLinha?a1+11:a1+a2+a3+15)>283)nova();y+=5;pdf.setFontSize(8);pdf.setFont('helvetica','normal');pdf.setDrawColor(60);pdf.text('Marília-SP, '+dataTexto+'.',mr,y,{align:'right'});y+=a1;
   if(umaLinha){
@@ -5578,15 +5625,18 @@ function PaginaPendencias({ profile, visao, ehPreview, onChanged }) {
     const d=new Date(),m=['JANEIRO','FEVEREIRO','MARÇO','ABRIL','MAIO','JUNHO','JULHO','AGOSTO','SETEMBRO','OUTUBRO','NOVEMBRO','DEZEMBRO'];
     return `${d.getDate()} de ${m[d.getMonth()]} de ${d.getFullYear()}`;
   }
-  async function baixarComodatoFila(dem){
+  // Contrato de comodato pela fila: PDF ou Word, mesmo documento. No Envio, patrimônio e NF são obrigatórios.
+  const [comodatoDados,setComodatoDados]=useState(null);
+  const nomeArquivoComodato=(f,ref,ext)=>'Contrato de Comodato GRESPAN PÃES x '+String(f.razao_social||ref.razao_social||'CLIENTE').replace(/[\\/:*?"<>|]/g,'-')+'.'+ext;
+  async function prepararComodatoFila(dem,refExtra,formato){
+    if(!dem)return toast('Demanda não localizada para gerar o contrato.','error');
     if(!window.jspdf)return toast('Biblioteca de PDF não carregada.','error');
     try{
-      const [qi,qc,qf]=await Promise.all([
+      const [qi,qf]=await Promise.all([
         sb.from('comodato_equipamentos').select('*').eq('entrega_id',dem.id).order('ordem'),
-        sb.from('contratos_comodato').select('*').eq('entrega_id',dem.id).maybeSingle(),
         dem.ficha_id?sb.from('fichas_clientes').select('id,codigo,acordo_comercial_numero,razao_social,nome_fantasia,cnpj_cpf,rua,numero,bairro,cidade,estado,cep,consumo_previsto').eq('id',dem.ficha_id).maybeSingle():Promise.resolve({data:null})
       ]);
-      if(qi.error)throw qi.error;if(qc.error)throw qc.error;if(qf.error)throw qf.error;
+      if(qi.error)throw qi.error;if(qf.error)throw qf.error;
       let itens=qi.data||[];
 
       // v108 — nas TROCAS antigas os equipamentos podem estar somente no resumo operacional,
@@ -5599,112 +5649,55 @@ function PaginaPendencias({ profile, visao, ehPreview, onChanged }) {
         }else if(/COLETAR\s*:/i.test(resumo) && !/ENTREGAR\s*:/i.test(resumo)){
           resumo='';
         }
-
         if(resumo){
           itens=resumo.split(/\s*[•·]\s*/).map((parte,idx)=>{
             const txt=String(parte||'').replace(/^\s*ENTREGAR\s*:\s*/i,'').trim();
             if(!txt)return null;
             const m=txt.match(/^(.*?)\s*\|\s*Patrim[oô]nio\s+(.+)$/i);
-            return {
-              quantidade:1,
-              descricao:(m?m[1]:txt).trim(),
-              patrimonio:(m?m[2]:'—').trim(),
-              condicao:'—',
-              ordem:idx+1
-            };
+            return {quantidade:1,descricao:(m?m[1]:txt).trim(),patrimonio:(m?m[2]:'—').trim(),condicao:'—',ordem:idx+1};
           }).filter(Boolean);
         }
       }
-
       if(!itens.length)return toast('Nenhum equipamento de entrega localizado para gerar o comodato.','error');
-      let ct=qc.data||null;
-      if(!ct){
-        const rc=await sb.from('contratos_comodato').insert({entrega_id:dem.id,ficha_id:dem.ficha_id||null,cliente_id:dem.cliente_id||null,criado_por:profile.id}).select().single();
-        if(rc.error)throw rc.error;ct=rc.data;
+      const f=qf.data||refExtra||dem._ref||{};
+      if(tipoOperacional(dem)==='envio'&&comodatoPendencias(itens).length){
+        return setComodatoDados({dem,f,formato,salvando:false,itens:itens.map((it,i)=>({...it,_k:it.id||'r'+i,
+          patrimonio:comodatoCampoVazio(it.patrimonio)?'':String(it.patrimonio),nota_fiscal:it.nota_fiscal||''}))});
       }
-      const f=qf.data||dem._ref||{},ref=dem._ref||{};
-      const end=[f.rua,f.numero,f.bairro,f.cidade,f.estado,f.cep].filter(Boolean).join(', ');
-      const fantasia=f.nome_fantasia?`, Fantasia (${f.nome_fantasia})`:'';
-      const pdf=montarComodatoPDF({ct,f,itens,dataTexto:dataExtensoComodato(),abertura:`Pelo presente instrumento particular, de um lado, ${f.razao_social||ref.razao_social||'—'}${fantasia} pessoa jurídica de direito privado devidamente inscrita no Cadastro Nacional da Pessoa Jurídica – CNPJ sob o n.º ${f.cnpj_cpf||ref.cnpj_cpf||'—'}, sediada na ${end||'—'}, doravante denominada CONTRATANTE e, de outro lado, GRESPAN PAES CONGELADOS LTDA, pessoa jurídica de direito privado devidamente inscrita no Cadastro Nacional da Pessoa Jurídica – CNPJ sob o n.º 10.809.214/0001-67, sediada na Av. República, n.º 7000, Distrito Industrial Santo Barion, cidade de Marília, Estado de São Paulo, doravante designada CONTRATADA, resolvem celebrar o presente CONTRATO DE COMODATO, que se regerá pelas seguintes cláusulas e condições:`});
-      pdf.save('Contrato de Comodato GRESPAN PÃES x '+String(f.razao_social||ref.razao_social||'CLIENTE').replace(/[\\/:*?"<>|]/g,'-')+'.pdf');
+      await emitirComodatoFila(dem,f,itens,formato);
     }catch(e){console.error(e);toast('Não foi possível gerar o contrato de comodato: '+(e.message||e),'error');}
   }
-
-
-  async function baixarWordComodatoFila(dem,refExtra){
-    if(!dem)return toast('Demanda não localizada para gerar o contrato.','error');
-    try{
-      const [qi,qc,qf]=await Promise.all([
-        sb.from('comodato_equipamentos').select('*').eq('entrega_id',dem.id).order('ordem'),
-        sb.from('contratos_comodato').select('*').eq('entrega_id',dem.id).maybeSingle(),
-        dem.ficha_id?sb.from('fichas_clientes').select('*').eq('id',dem.ficha_id).maybeSingle():Promise.resolve({data:null,error:null})
-      ]);
-      if(qi.error)throw qi.error;if(qc.error)throw qc.error;if(qf.error)throw qf.error;
-      let itens=qi.data||[];
-      // Se a troca ainda não tiver itens individualizados, usa o resumo operacional para não bloquear o documento.
-      if(!itens.length && dem.equipamento_resumo){
-        let resumo=String(dem.equipamento_resumo||'').trim();
-        if(tipoOperacional(dem)==='troca' && /ENTREGAR\s*:/i.test(resumo)){
-          resumo=resumo.split(/ENTREGAR\s*:/i).pop().trim();
-        }else if(/COLETAR\s*:/i.test(resumo) && !/ENTREGAR\s*:/i.test(resumo)){
-          resumo='';
-        }
-        itens=resumo.split(/\s*[•·]\s*/).map((parte,idx)=>{
-          const txt=String(parte||'').replace(/^\s*ENTREGAR\s*:\s*/i,'').trim();
-          if(!txt)return null;
-          const m=txt.match(/^(.*?)\s*\|\s*Patrim[oô]nio\s+(.+)$/i);
-          return {quantidade:1,descricao:(m?m[1]:txt).trim(),patrimonio:(m?m[2]:'—').trim(),condicao:'—',ordem:idx+1};
-        }).filter(Boolean);
-      }
-      if(!itens.length)throw new Error('Nenhum equipamento localizado para o comodato.');
-
-      let ct=qc.data||null;
-      if(!ct){
-        const rc=await sb.from('contratos_comodato').insert({
-          entrega_id:dem.id,ficha_id:dem.ficha_id||null,cliente_id:dem.cliente_id||null,criado_por:profile.id
-        }).select().single();
-        if(rc.error)throw rc.error;ct=rc.data;
-      }
-
-      const f=qf.data||refExtra||dem._ref||{};
-      const esc=s=>String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
-      const endereco=[f.rua,f.numero,f.bairro,f.cidade,f.estado,f.cep].filter(Boolean).join(', ');
-      const linhas=itens.map(it=>`<tr><td>${esc(it.quantidade||1)}</td><td>${esc(it.descricao||'')}</td><td>${esc(it.patrimonio||'—')}</td><td>${esc(it.condicao||'—')}</td></tr>`).join('');
-      const corpo=`<!doctype html><html><head><meta charset="utf-8"><style>
-        body{font-family:Arial,sans-serif;font-size:11pt;line-height:1.35;color:#111}
-        h1{text-align:center;font-size:14pt} h2{font-size:11pt;margin-top:18px}
-        .top{text-align:right;font-size:10pt}.grespan{font-size:18pt;font-weight:bold;color:#b51e23}
-        table{width:100%;border-collapse:collapse;margin:10px 0}th,td{border:1px solid #777;padding:6px}th{background:#eee}
-        .assin{margin-top:45px;width:100%}.assin td{border:0;text-align:center;width:50%}
-      </style></head><body>
-      <div class="grespan">GRESPAN</div><div class="top">Contrato nº ${esc(ct.numero||'—')}<br>Acordo Comercial nº ${esc(f.acordo_comercial_numero||f.codigo||'—')}</div>
-      <h1>INSTRUMENTO PARTICULAR DE CONTRATO DE COMODATO</h1>
-      <p>Pelo presente instrumento particular, de um lado, <b>${esc(f.razao_social||'—')}</b>${f.nome_fantasia?' — Fantasia '+esc(f.nome_fantasia):''}, inscrita no CNPJ sob nº ${esc(f.cnpj_cpf||'—')}, sediada em ${esc(endereco||'—')}, doravante denominada COMODATÁRIA e, de outro lado, <b>GRESPAN PAES CONGELADOS LTDA</b>, CNPJ nº 10.809.214/0001-67, Av. República, 7000, Marília/SP, doravante denominada COMODANTE.</p>
-      <h2>I – DO OBJETO</h2><p>A COMODANTE transfere, a título de comodato, o direito de uso e gozo dos bens abaixo relacionados:</p>
-      <table><thead><tr><th>QTDE</th><th>DESCRIÇÃO</th><th>PATRIMÔNIO</th><th>CONDIÇÃO</th></tr></thead><tbody>${linhas}</tbody></table>
-      <h2>II – DO PRAZO</h2>
-      <p>2. O prazo de vigência deste contrato será por tempo indeterminado, iniciando-se na data de assinatura, podendo ser rescindido a qualquer tempo, mediante prévia e expressa notificação de qualquer das partes.</p>
-      <p>3. A COMODATÁRIA deverá restituir os bens nas mesmas condições em que os recebeu, ressalvado o desgaste normal de uso.</p>
-      <p>4. Os danos advindos do mau uso ou negligência serão suportados pela COMODATÁRIA.</p>
-      <p>5. É vedado subcomodatar, locar, ceder ou transferir os bens sem autorização prévia da COMODANTE.</p>
-      <h2>III – DAS OBRIGAÇÕES</h2>
-      <p>8. A COMODATÁRIA deverá comunicar imediatamente qualquer turbação ou esbulho da posse do bem.</p>
-      <p>9. A COMODATÁRIA deverá permitir a inspeção dos equipamentos sempre que solicitado pela COMODANTE.</p>
-      <p>10. Qualquer tolerância das partes constituirá mera liberalidade, não caracterizando novação.</p>
-      <h2>VI – DA RESCISÃO</h2>
-      <p>11. O contrato poderá ser rescindido nas hipóteses previstas neste instrumento e no Acordo Comercial.</p>
-      <p>12. Em caso de rescisão, a COMODATÁRIA disponibilizará os equipamentos para retirada pela COMODANTE no prazo máximo de 15 dias.</p>
-      <h2>V – DA MULTA</h2><p>Pelo descumprimento, a parte infratora pagará multa não compensatória correspondente a 20% do total dos bens comodatados, sem prejuízo das perdas e danos.</p>
-      <h2>VI – DA SUCESSÃO</h2><p>O presente contrato obriga as partes, seus herdeiros e sucessores. Fica eleito o foro da Comarca de Marília/SP.</p>
-      <p style="text-align:right;margin-top:30px">Marília-SP, ${esc(dataExtensoComodato())}.</p>
-      <table class="assin"><tr><td>_________________________________<br>Comodante</td><td>_________________________________<br>Comodatária</td></tr></table>
-      </body></html>`;
-      const blob=new Blob(['\ufeff',corpo],{type:'application/msword'});
-      const url=URL.createObjectURL(blob),a=document.createElement('a');
-      a.href=url;a.download='Contrato de Comodato GRESPAN x '+String(f.razao_social||'CLIENTE').replace(/[\\/:*?"<>|]/g,'-')+'.doc';
-      document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1500);
-    }catch(e){console.error(e);toast('Não foi possível gerar o Word do comodato: '+(e.message||e),'error');}
+  async function emitirComodatoFila(dem,f,itens,formato){
+    const qc=await sb.from('contratos_comodato').select('*').eq('entrega_id',dem.id).maybeSingle();
+    if(qc.error)throw qc.error;
+    let ct=qc.data||null;
+    if(!ct){
+      const rc=await sb.from('contratos_comodato').insert({entrega_id:dem.id,ficha_id:dem.ficha_id||null,cliente_id:dem.cliente_id||null,criado_por:profile.id}).select().single();
+      if(rc.error)throw rc.error;ct=rc.data;
+    }
+    const ref=dem._ref||{};
+    const end=[f.rua,f.numero,f.bairro,f.cidade,f.estado,f.cep].filter(Boolean).join(', ');
+    const fantasia=f.nome_fantasia?`, Fantasia (${f.nome_fantasia})`:'';
+    const o={ct,f,itens,dataTexto:dataExtensoComodato(),abertura:`Pelo presente instrumento particular, de um lado, ${f.razao_social||ref.razao_social||'—'}${fantasia} pessoa jurídica de direito privado devidamente inscrita no Cadastro Nacional da Pessoa Jurídica – CNPJ sob o n.º ${f.cnpj_cpf||ref.cnpj_cpf||'—'}, sediada na ${end||'—'}, doravante denominada CONTRATANTE e, de outro lado, GRESPAN PAES CONGELADOS LTDA, pessoa jurídica de direito privado devidamente inscrita no Cadastro Nacional da Pessoa Jurídica – CNPJ sob o n.º 10.809.214/0001-67, sediada na Av. República, n.º 7000, Distrito Industrial Santo Barion, cidade de Marília, Estado de São Paulo, doravante designada CONTRATADA, resolvem celebrar o presente CONTRATO DE COMODATO, que se regerá pelas seguintes cláusulas e condições:`};
+    if(formato==='word')baixarComodatoWord(o,nomeArquivoComodato(f,ref,'doc'));
+    else montarComodatoPDF(o).save(nomeArquivoComodato(f,ref,'pdf'));
   }
+  async function confirmarComodatoDados(){
+    const x=comodatoDados;if(!x||x.salvando)return;
+    const itens=x.itens.map(it=>({...it,patrimonio:String(it.patrimonio||'').trim(),nota_fiscal:String(it.nota_fiscal||'').trim()}));
+    if(comodatoPendencias(itens).length)return toast(AVISO_COMODATO_PENDENTE,'error');
+    setComodatoDados({...x,salvando:true});
+    try{
+      for(const it of itens.filter(it=>it.id)){
+        const {error}=await sb.from('comodato_equipamentos').update({patrimonio:it.patrimonio,nota_fiscal:it.nota_fiscal}).eq('id',it.id);
+        if(error)throw error;
+      }
+      await emitirComodatoFila(x.dem,x.f,itens,x.formato);
+      setComodatoDados(null);
+    }catch(e){console.error(e);setComodatoDados({...x,salvando:false});toast('Não foi possível gerar o contrato de comodato: '+(e.message||e),'error');}
+  }
+  const baixarComodatoFila=dem=>prepararComodatoFila(dem,null,'pdf');
+  const baixarWordComodatoFila=(dem,refExtra)=>prepararComodatoFila(dem,refExtra,'word');
 
   if (pendentes === null || pendSolic === null || (etapa==='manutencao'&&demandasManut===null) || (etapa==='supervisor'&&filaProgSupervisor===null)) return h(Carregando, null);
   const totalProgSupervisor = etapa==='supervisor' ? (filaProgSupervisor||[]).length : 0;
@@ -5865,6 +5858,24 @@ function PaginaPendencias({ profile, visao, ehPreview, onChanged }) {
                 }))
     ),
 
+    comodatoDados && h(Modal,{titulo:'Dados para o contrato de comodato',largo:true,
+      sub:'Informe o patrimônio e a NF de cada equipamento. O contrato só é gerado com todos preenchidos.',
+      onClose:()=>!comodatoDados.salvando&&setComodatoDados(null),
+      acoes:h(React.Fragment,null,
+        h('button',{className:'btn btn-secondary',disabled:comodatoDados.salvando,onClick:()=>setComodatoDados(null)},'Voltar'),
+        h('button',{className:'btn btn-primary',disabled:comodatoDados.salvando||comodatoPendencias(comodatoDados.itens).length>0,onClick:confirmarComodatoDados},
+          comodatoDados.salvando?'Salvando...':'Salvar e gerar '+(comodatoDados.formato==='word'?'Word':'PDF')))},
+      h('div',{className:'table-wrap'},h('table',{style:{minWidth:640}},
+        h('thead',null,h('tr',null,['Qtde','Descrição','Patrimônio *','Condição','NF *'].map(t=>h('th',{key:t},t)))),
+        h('tbody',null,comodatoDados.itens.map(it=>h('tr',{key:it._k},
+          h('td',null,String(it.quantidade||1)),h('td',null,it.descricao||''),
+          h('td',null,h(Input,{value:it.patrimonio,placeholder:'Obrigatório','aria-label':'Patrimônio · '+(it.descricao||''),disabled:comodatoDados.salvando,
+            onChange:e=>{const v=e.target.value;setComodatoDados(a=>a?{...a,itens:a.itens.map(z=>z._k===it._k?{...z,patrimonio:v}:z)}:a);}})),
+          h('td',null,it.condicao||'—'),
+          h('td',null,h(Input,{value:it.nota_fiscal,placeholder:'Obrigatório','aria-label':'NF · '+(it.descricao||''),disabled:comodatoDados.salvando,
+            onChange:e=>{const v=e.target.value;setComodatoDados(a=>a?{...a,itens:a.itens.map(z=>z._k===it._k?{...z,nota_fiscal:v}:z)}:a);}}))))))),
+      comodatoDados.itens.length>1&&h('button',{className:'btn btn-secondary btn-sm',style:{marginTop:10},disabled:comodatoDados.salvando||!String(comodatoDados.itens[0].nota_fiscal||'').trim(),
+        onClick:()=>setComodatoDados(a=>a?{...a,itens:a.itens.map(z=>({...z,nota_fiscal:a.itens[0].nota_fiscal}))}:a)},'Usar a NF da 1ª linha em todos')),
     enderecoDemanda && h(Modal, {
       titulo: 'Endereço da demanda',
       sub: nomeDemandaProg(enderecoDemanda.d),
@@ -10683,7 +10694,7 @@ function PaginaEntregasEquipamentos({profile}) {
     setSalvandoComodato(true);
     try{
       for(const x of comodatoItens){
-        const {error}=await sb.from('comodato_equipamentos').update({quantidade:Number(x.quantidade||1),descricao:String(x.descricao).trim(),patrimonio:String(x.patrimonio||'').trim()||null,condicao:String(x.condicao).trim().toUpperCase()}).eq('id',x.id);
+        const {error}=await sb.from('comodato_equipamentos').update({quantidade:Number(x.quantidade||1),descricao:String(x.descricao).trim(),patrimonio:String(x.patrimonio||'').trim()||null,nota_fiscal:String(x.nota_fiscal||'').trim()||null,condicao:String(x.condicao).trim().toUpperCase()}).eq('id',x.id);
         if(error)throw error;
       }
       return true;
@@ -10693,7 +10704,8 @@ function PaginaEntregasEquipamentos({profile}) {
     const d=new Date(),m=['JANEIRO','FEVEREIRO','MARÇO','ABRIL','MAIO','JUNHO','JULHO','AGOSTO','SETEMBRO','OUTUBRO','NOVEMBRO','DEZEMBRO'];
     return `${d.getDate()} de ${m[d.getMonth()]} de ${d.getFullYear()}`;
   }
-  async function gerarContratoComodato(){
+  async function gerarContratoComodato(formato){
+    if(comodatoPendencias(comodatoItens).length)return toast(AVISO_COMODATO_PENDENTE,'error');
     if(!(await salvarComodatoItens()))return;
     let ct=comodatoRegistro;
     if(!ct){
@@ -10703,8 +10715,10 @@ function PaginaEntregasEquipamentos({profile}) {
     if(!window.jspdf)return toast('Biblioteca de PDF não carregada.','error');
     const f=detalheDemanda.fichas_clientes||{},cli=detalheDemanda.clientes||{};
     const end=[f.rua,f.numero,f.bairro,f.cidade,f.estado,f.cep].filter(Boolean).join(', ');
-    const d=montarComodatoPDF({ct,f,itens:comodatoItens,dataTexto:dataExtensoBR(),abertura:`Pelo presente instrumento particular, de um lado, ${f.razao_social||nomeCliente(detalheDemanda)}, pessoa jurídica de direito privado devidamente inscrita no Cadastro Nacional da Pessoa Jurídica – CNPJ sob o n.º ${f.cnpj_cpf||cli.cnpj_cpf||'—'}, sediada na ${end}, doravante denominada CONTRATANTE e, de outro lado, GRESPAN PAES CONGELADOS LTDA, pessoa jurídica de direito privado devidamente inscrita no Cadastro Nacional da Pessoa Jurídica – CNPJ sob o n.º 10.809.214/0001-67, sediada na Av. República, n.º 7000, Distrito Industrial Santo Barion, cidade de Marília, Estado de São Paulo, doravante designada CONTRATADA, resolvem celebrar o presente CONTRATO DE COMODATO, que se regerá pelas seguintes cláusulas e condições:`});
-    d.save('Contrato de Comodato GRESPAN PÃES x '+String(f.razao_social||nomeCliente(detalheDemanda)||'CLIENTE').replace(/[\\/:*?"<>|]/g,'-')+'.pdf');
+    const o={ct,f,itens:comodatoItens,dataTexto:dataExtensoBR(),abertura:`Pelo presente instrumento particular, de um lado, ${f.razao_social||nomeCliente(detalheDemanda)}, pessoa jurídica de direito privado devidamente inscrita no Cadastro Nacional da Pessoa Jurídica – CNPJ sob o n.º ${f.cnpj_cpf||cli.cnpj_cpf||'—'}, sediada na ${end}, doravante denominada CONTRATANTE e, de outro lado, GRESPAN PAES CONGELADOS LTDA, pessoa jurídica de direito privado devidamente inscrita no Cadastro Nacional da Pessoa Jurídica – CNPJ sob o n.º 10.809.214/0001-67, sediada na Av. República, n.º 7000, Distrito Industrial Santo Barion, cidade de Marília, Estado de São Paulo, doravante designada CONTRATADA, resolvem celebrar o presente CONTRATO DE COMODATO, que se regerá pelas seguintes cláusulas e condições:`};
+    const nome='Contrato de Comodato GRESPAN PÃES x '+String(f.razao_social||nomeCliente(detalheDemanda)||'CLIENTE').replace(/[\\/:*?"<>|]/g,'-');
+    if(formato==='word')baixarComodatoWord(o,nome+'.doc');
+    else montarComodatoPDF(o).save(nome+'.pdf');
   }
 
   function gerarComodatoTroca(dem){
@@ -10864,7 +10878,8 @@ function PaginaEntregasEquipamentos({profile}) {
     const detalheFicha=detalhe.fichas_clientes||{};
     const detalheTipo=detalhe.tipo_demanda||'envio';
     const botoesDetalhe=[
-      detalheTipo==='envio' ? h('button',{key:'comodato',className:'btn btn-primary',disabled:salvandoComodato,onClick:gerarContratoComodato},comodatoRegistro?'Gerar novamente Contrato de Comodato':'Gerar Contrato de Comodato') : null,
+      detalheTipo==='envio' ? h('button',{key:'comodato',className:'btn btn-primary',disabled:salvandoComodato||comodatoPendencias(comodatoItens).length>0,title:comodatoPendencias(comodatoItens).length?AVISO_COMODATO_PENDENTE:'',onClick:()=>gerarContratoComodato('pdf')},comodatoRegistro?'Gerar novamente Contrato (PDF)':'Gerar Contrato de Comodato (PDF)') : null,
+      detalheTipo==='envio' ? h('button',{key:'comodato_word',className:'btn btn-secondary',disabled:salvandoComodato||comodatoPendencias(comodatoItens).length>0,title:comodatoPendencias(comodatoItens).length?AVISO_COMODATO_PENDENTE:'',onClick:()=>gerarContratoComodato('word')},'Gerar em Word') : null,
       detalheTipo==='troca' ? h('button',{key:'comodato_troca',className:'btn btn-primary',onClick:()=>gerarComodatoTroca(detalhe)},'Gerar Comodato da Troca') : null,
       h('button',{key:'fechar',className:'btn btn-secondary',onClick:()=>setDetalheDemanda(null)},'Fechar')
     ].filter(Boolean);
@@ -10879,17 +10894,19 @@ function PaginaEntregasEquipamentos({profile}) {
           h('div',{style:{display:'flex',justifyContent:'space-between',gap:10,alignItems:'center'}},
             h('div',{className:'section-title'},'Equipamentos / Contrato de Comodato'),
             comodatoRegistro&&h('span',{className:'badge badge-green'},comodatoRegistro.numero||'Contrato criado')),
-          h('div',{className:'page-sub',style:{marginBottom:12}},'Confira quantidade, descrição, patrimônio e condição antes de gerar o contrato.'),
+          h('div',{className:'page-sub',style:{marginBottom:12}},'Confira os equipamentos. O contrato só é liberado com o patrimônio e a NF de todos os equipamentos preenchidos.'),
           (Array.isArray(comodatoItens)?comodatoItens:[]).length===0
             ? h(Empty,{icon:'▣',texto:'Nenhum equipamento individualizado para esta demanda.'})
-            : h('div',{className:'table-wrap'},h('table',null,
-                h('thead',null,h('tr',null,h('th',null,'Qtde'),h('th',null,'Descrição'),h('th',null,'Patrimônio'),h('th',null,'Condição'))),
+            : h('div',{className:'table-wrap'},h('table',{style:{minWidth:720}},
+                h('thead',null,h('tr',null,h('th',{style:{width:80}},'Qtde'),h('th',null,'Descrição'),h('th',null,'Patrimônio *'),h('th',null,'Condição'),h('th',null,'NF *'))),
                 h('tbody',null,...(Array.isArray(comodatoItens)?comodatoItens:[]).filter(it=>it&&it.id).map(it=>h('tr',{key:it.id},
                   h('td',null,h(Input,{type:'number',min:1,value:it.quantidade||1,onChange:e=>setComodatoItem(it.id,'quantidade',e.target.value)})),
                   h('td',null,h(Input,{value:it.descricao||'',onChange:e=>setComodatoItem(it.id,'descricao',e.target.value)})),
-                  h('td',null,h(Input,{value:it.patrimonio||'',placeholder:'Se houver',onChange:e=>setComodatoItem(it.id,'patrimonio',e.target.value)})),
-                  h('td',null,h(Select,{opcoes:['NOVO','SEMI NOVO','USADO'],value:it.condicao||'',onChange:e=>setComodatoItem(it.id,'condicao',e.target.value)}))))))),
+                  h('td',null,h(Input,{value:it.patrimonio||'',placeholder:'Obrigatório',onChange:e=>setComodatoItem(it.id,'patrimonio',e.target.value)})),
+                  h('td',null,h(Select,{opcoes:['NOVO','SEMI NOVO','USADO'],value:it.condicao||'',onChange:e=>setComodatoItem(it.id,'condicao',e.target.value)})),
+                  h('td',null,h(Input,{value:it.nota_fiscal||'',placeholder:'Obrigatório',onChange:e=>setComodatoItem(it.id,'nota_fiscal',e.target.value)}))))))),
           (Array.isArray(comodatoItens)?comodatoItens:[]).length>0&&h('button',{className:'btn btn-secondary btn-sm',style:{marginTop:12},disabled:salvandoComodato,onClick:salvarComodatoItens},salvandoComodato?'Salvando...':'Salvar equipamentos'),
+          comodatoPendencias(comodatoItens).length>0&&h('div',{className:'page-sub',style:{marginTop:8,color:'var(--danger, #b51e23)'}},AVISO_COMODATO_PENDENTE),
           comodatoRegistro&&h('div',{style:{marginTop:12}},linhaInfo('Contrato de Comodato',comodatoRegistro.numero||'—'),linhaInfo('Acordo Comercial',detalheFicha.acordo_comercial_numero||'—')));
 
     modalDemanda=h(Modal,{
