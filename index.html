@@ -2331,6 +2331,92 @@ function Carregando({ texto }) {
     h('div', { className: 'mc-carregando-texto' }, texto || 'Carregando seus dados...'));
 }
 
+// Contrato de Comodato em PDF. Tenta caber em UMA página: experimenta do tamanho normal ao mais
+// compacto e usa o primeiro que couber. O texto das cláusulas não muda; só letra e espaçamentos.
+// Se nem o mais compacto couber (muitos equipamentos), volta ao tamanho normal em mais de uma página.
+// Ordem: letra maior primeiro; em cada tamanho, assinaturas em duas linhas e depois em uma só.
+const COMODATO_LAYOUTS=[{fs:8.1,lh:3.65,gap:2,row:7,tab:7,cab:[15,8],ass:[19,14,12]}].concat(
+  [8.1,7.7,7.3,7,6.7].flatMap(fs=>[[12,7,9],[12]].map(ass=>(
+    {fs,lh:+(fs*.425).toFixed(2),gap:+(fs*.14).toFixed(2),row:+Math.max(4.4,fs*.68).toFixed(1),tab:Math.min(7,fs-.3),cab:[11,6],ass}))));
+function montarComodatoPDF(o){
+  let ultimo=null;
+  for(const k of COMODATO_LAYOUTS){
+    const r=desenharComodatoPDF(o,k);
+    if(r.paginas===1)return r.pdf;
+    ultimo=ultimo||r;
+  }
+  return ultimo.pdf;
+}
+function desenharComodatoPDF(o,k){
+  const {ct,f,itens,abertura,dataTexto}=o;
+  const {jsPDF}=window.jspdf,pdf=new jsPDF({unit:'mm',format:'a4'});
+  let y=14,pag=1;const ml=14,mr=196,w=182;
+  function footer(){pdf.setDrawColor(225);pdf.line(ml,284,mr,284);pdf.setFontSize(6.2);pdf.setTextColor(105);pdf.text('GRESPAN PAES CONGELADOS LTDA | Av. República, 7000 | Marília/SP',ml,289);pdf.text('Página '+pag,mr,289,{align:'right'});}
+  function head(){
+    pdf.setFont('helvetica','bold');logoGrespanPDF(pdf,ml,y-6,10);
+    pdf.setTextColor(35);pdf.setFontSize(8);
+    pdf.text('Contrato nº '+(ct.numero||'—'),mr,y,{align:'right'});
+    pdf.text('Acordo Comercial nº '+(f.acordo_comercial_numero||f.codigo||'—'),mr,y+5,{align:'right'});
+    y+=k.cab[0];pdf.setFontSize(11);pdf.text('INSTRUMENTO PARTICULAR DE CONTRATO DE COMODATO',105,y,{align:'center'});y+=k.cab[1];
+  }
+  function nova(){footer();pdf.addPage();pag++;y=14;head();}
+  function par(t,b=false){
+    pdf.setFont('helvetica',b?'bold':'normal');pdf.setFontSize(k.fs);pdf.setTextColor(25);
+    const ls=pdf.splitTextToSize(String(t||''),w),hh=ls.length*k.lh+k.gap;if(y+hh>279)nova();pdf.text(ls,ml,y,{lineHeightFactor:k.lh/(k.fs*0.3528)});y+=hh;
+  }
+  function sec(t){y+=k.gap/2;par(t,true);}
+  head();
+  par(abertura);
+  sec('I – DO OBJETO');
+  par('1. A COMODANTE, na qualidade de legítima proprietária do(s) bem(ns) abaixo relacionados, transfere-os neste ato, a título de comodato, o direito de uso e gozo à COMODATÁRIA, a qual se obriga a utilizá-los exclusivamente para acondicionar, armazenar e comercializar os produtos da COMODANTE, conservando-os como se lhe pertencessem:');
+  const rh=k.row,ty=rh/2+k.tab*0.125;
+  if(y+rh+3+itens.length*rh>278)nova();
+  const c=[14,30,112,153,196];pdf.setFillColor(245);pdf.rect(c[0],y,182,rh,'F');pdf.setDrawColor(160);pdf.setFont('helvetica','bold');pdf.setFontSize(k.tab);
+  ['QTDE','DESCRIÇÃO','PATRIMÔNIO','CONDIÇÃO'].forEach((t,i)=>pdf.text(t,(c[i]+c[i+1])/2,y+ty,{align:'center'}));y+=rh;
+  itens.forEach(it=>{
+    if(y+rh>278)nova();pdf.setFont('helvetica','normal');pdf.setFontSize(k.tab);pdf.rect(c[0],y,182,rh);
+    pdf.line(c[1],y,c[1],y+rh);pdf.line(c[2],y,c[2],y+rh);pdf.line(c[3],y,c[3],y+rh);
+    pdf.text(String(it.quantidade||1).padStart(2,'0'),22,y+ty,{align:'center'});
+    pdf.text(pdf.splitTextToSize(String(it.descricao||''),78)[0],32,y+ty);
+    pdf.text(String(it.patrimonio||'—'),114,y+ty);pdf.text(String(it.condicao||'—'),155,y+ty);y+=rh;
+  });
+    y+=k.gap+2.5;sec('II – DO PRAZO');
+    [
+      '2. O prazo de vigência deste contrato será por tempo indeterminado, iniciando-se na data de assinatura, podendo ser rescindido a qualquer tempo, mediante prévia e expressa notificação de qualquer das partes.',
+      '3. A COMODATÁRIA deverá restituir os bens acima especificados nas mesmas condições em que os receberem, cuidando para que não sofram desgaste além dos decorrentes do uso normal, nem se alterem as características visuais (logomarcas, cores, números etc.), sob pena de responder por perdas e danos e ser constituído em mora, bem como por ela responder.',
+      '4. Os danos advindos do mau uso ou negligência na sua conservação serão suportados pela COMODATÁRIA, que arcará com todas as despesas para a devida recuperação do bem.',
+      '5. É vedado à COMODATÁRIA subcomodatar ou locar o bem objeto deste instrumento a terceiros, bem como ceder ou transferir o presente contrato sem prévia autorização, por escrito, da COMODANTE.',
+      '6. A COMODATÁRIA, durante a vigência deste instrumento, responsabilizar-se-á perante terceiros por danos decorrentes de eventuais acidentes que envolvam o equipamento, independentemente de ter ou não contratado seguro para tal fim.',
+      '7. Verificada a dificuldade para retirada dos equipamentos por obstáculo criado pela COMODATÁRIA, será esta responsável pelo pagamento de aluguel à COMODANTE, enquanto perdurar a situação de mora, nos termos do art. 582 do Código Civil, sem prejuízos de perdas e danos, lucros cessantes, juros legais, correção monetária e honorários advocatícios.'
+    ].forEach(x=>par(x));
+    sec('III – DAS OBRIGAÇÕES');
+    par('8. Em caso de turbação ou esbulho da posse do bem por atos de terceiros, a COMODATÁRIA deverá tomar as providências cabíveis a fim de cessar tais atos, bem como comunicar imediatamente tais fatos à COMODANTE.');
+    par('9. A COMODATÁRIA deverá permitir a inspeção do equipamento sempre a COMODANTE solicitar.');
+    par('10. Qualquer tolerância ou concessão das partes quanto ao cumprimento do disposto neste contrato constituir-se-á ato de mera liberalidade, não podendo ser considerado novação.');
+    sec('VI – DA RESCISÃO');
+    par('11. Além do previsto nos itens acima, a rescisão também poderá ocorrer nos seguintes casos:');
+    par('a) atraso no pagamento pela COMODATÁRIA das faturas emitidas pelo COMODANTE;\nb) Falência e/ou recuperação judicial ou extrajudicial;\nc) Insolvência nos negócios, ainda que parcial;\nd) Fatos de responsabilidade da COMODATÁRIA que possam prejudicar o nome e a imagem da COMODANTE, seus produtos e/ou marca;\ne) Alteração do quadro societário, endereço ou da atividade comercial, trespasse do estabelecimento do COMODATÁRIO e/ou cessão dos direitos e obrigações deste contrato sem prévia comunicação e anuência expressa da COMODANTE;\nf) Utilização dos equipamentos para comercialização ou armazenagem de produtos de outras empresas;\ng) Diminuição da quantidade de produtos adquiridos mensalmente, conforme regras estabelecidas em Acordo Comercial, a qual passa a fazer parte do presente instrumento.');
+    par(`h) Caso não atinja em 90 dias o consumo mínimo negociado de ${fmtNum(f.consumo_previsto||0)} pães franceses por dia.`);
+    par('12. Em qualquer caso que motive a rescisão contratual, a COMODATÁRIA atenderá ao prazo máximo de 15 (quinze) dias para disponibilizar os equipamentos para retirada pela COMODANTE. Tendo decorrido o prazo ou havendo a oposição de obstáculos à retirada, a COMODATÁRIA incorrerá em mora e responderá por perdas e danos.');
+    sec('V – DA MULTA');
+    par('Pelo descumprimento da presente avença, a parte infratora pagará, a título de multa não compensatória, o valor correspondente a 20% (vinte por cento) do total de bens comodatados, sem prejuízo do ressarcimento dos danos causados aos mesmos.');
+    sec('VI – DA SUCESSÃO');
+    par('O presente contrato obriga as partes, seus herdeiros e sucessores.');
+    par('As partes elegem o foro da Comarca de Marília/SP, com exclusão de qualquer outro, por mais privilegiado que seja, para dirimir eventuais dúvidas ou litígios decorrentes deste contrato.');
+    par('E assim, por estarem justas e contratadas, as partes assinam e rubricam o presente em 2 (duas) vias de igual teor, juntamente com as duas testemunhas abaixo.');
+  const [a1,a2,a3]=k.ass,umaLinha=k.ass.length===1;
+  if(y+(umaLinha?a1+11:a1+a2+a3+15)>283)nova();y+=5;pdf.setFontSize(8);pdf.setFont('helvetica','normal');pdf.setDrawColor(60);pdf.text('Marília-SP, '+dataTexto+'.',mr,y,{align:'right'});y+=a1;
+  if(umaLinha){
+    // Quatro assinaturas lado a lado, para caber em uma página.
+    pdf.setFontSize(7.5);
+    ['Comodante','Comodatária','Testemunha 1','Testemunha 2'].forEach((t,i)=>{const x=ml+i*46.5;pdf.line(x,y,x+42.5,y);pdf.text(t,x+21.25,y+4,{align:'center'});});y+=4;
+  }else{
+    pdf.line(25,y,90,y);pdf.line(120,y,185,y);y+=5;pdf.text('Comodante',57,y,{align:'center'});pdf.text('Comodatária',152,y,{align:'center'});y+=a2;
+    pdf.text('Testemunhas:',ml,y);y+=a3;pdf.line(25,y,90,y);pdf.line(120,y,185,y);y+=4;pdf.text('1.',18,y);pdf.text('2.',113,y);
+  }
+  footer();
+  return {pdf,paginas:pag,y};
+}
 function logoGrespanPDF(doc, x, y, altura) {
   try { doc.addImage(GRESPAN_LOGO_DOC, 'PNG', x, y, altura * GRESPAN_LOGO_PROPORCAO, altura, 'logo-grespan', 'FAST'); } catch (e) {}
 }
@@ -5537,65 +5623,9 @@ function PaginaPendencias({ profile, visao, ehPreview, onChanged }) {
         if(rc.error)throw rc.error;ct=rc.data;
       }
       const f=qf.data||dem._ref||{},ref=dem._ref||{};
-      const {jsPDF}=window.jspdf,pdf=new jsPDF({unit:'mm',format:'a4'});
-      let y=14,pag=1;const ml=14,mr=196,w=182;
-      function footer(){pdf.setDrawColor(225);pdf.line(ml,284,mr,284);pdf.setFontSize(6.2);pdf.setTextColor(105);pdf.text('GRESPAN PAES CONGELADOS LTDA | Av. República, 7000 | Marília/SP',ml,289);pdf.text('Página '+pag,mr,289,{align:'right'});}
-      function head(){
-        pdf.setFont('helvetica','bold');logoGrespanPDF(pdf,ml,y-6,10);
-        pdf.setTextColor(35);pdf.setFontSize(8);
-        pdf.text('Contrato nº '+(ct.numero||'—'),mr,y,{align:'right'});
-        pdf.text('Acordo Comercial nº '+(f.acordo_comercial_numero||f.codigo||'—'),mr,y+5,{align:'right'});
-        y+=15;pdf.setFontSize(11);pdf.text('INSTRUMENTO PARTICULAR DE CONTRATO DE COMODATO',105,y,{align:'center'});y+=8;
-      }
-      function nova(){footer();pdf.addPage();pag++;y=14;head();}
-      function par(t,b=false){
-        pdf.setFont('helvetica',b?'bold':'normal');pdf.setFontSize(8.1);pdf.setTextColor(25);
-        const ls=pdf.splitTextToSize(String(t||''),w),hh=ls.length*3.65+2;if(y+hh>279)nova();pdf.text(ls,ml,y);y+=hh;
-      }
-      function sec(t){y+=1;par(t,true);}
-      head();
       const end=[f.rua,f.numero,f.bairro,f.cidade,f.estado,f.cep].filter(Boolean).join(', ');
       const fantasia=f.nome_fantasia?`, Fantasia (${f.nome_fantasia})`:'';
-      par(`Pelo presente instrumento particular, de um lado, ${f.razao_social||ref.razao_social||'—'}${fantasia} pessoa jurídica de direito privado devidamente inscrita no Cadastro Nacional da Pessoa Jurídica – CNPJ sob o n.º ${f.cnpj_cpf||ref.cnpj_cpf||'—'}, sediada na ${end||'—'}, doravante denominada CONTRATANTE e, de outro lado, GRESPAN PAES CONGELADOS LTDA, pessoa jurídica de direito privado devidamente inscrita no Cadastro Nacional da Pessoa Jurídica – CNPJ sob o n.º 10.809.214/0001-67, sediada na Av. República, n.º 7000, Distrito Industrial Santo Barion, cidade de Marília, Estado de São Paulo, doravante designada CONTRATADA, resolvem celebrar o presente CONTRATO DE COMODATO, que se regerá pelas seguintes cláusulas e condições:`);
-      sec('I – DO OBJETO');
-      par('1. A COMODANTE, na qualidade de legítima proprietária do(s) bem(ns) abaixo relacionados, transfere-os neste ato, a título de comodato, o direito de uso e gozo à COMODATÁRIA, a qual se obriga a utilizá-los exclusivamente para acondicionar, armazenar e comercializar os produtos da COMODANTE, conservando-os como se lhe pertencessem:');
-      if(y+10+itens.length*7>278)nova();
-      const c=[14,30,112,153,196];pdf.setFillColor(245);pdf.rect(c[0],y,182,7,'F');pdf.setDrawColor(160);pdf.setFont('helvetica','bold');pdf.setFontSize(7);
-      ['QTDE','DESCRIÇÃO','PATRIMÔNIO','CONDIÇÃO'].forEach((t,i)=>pdf.text(t,(c[i]+c[i+1])/2,y+4.6,{align:'center'}));y+=7;
-      itens.forEach(it=>{
-        if(y+7>278)nova();pdf.setFont('helvetica','normal');pdf.setFontSize(7);pdf.rect(c[0],y,182,7);
-        pdf.line(c[1],y,c[1],y+7);pdf.line(c[2],y,c[2],y+7);pdf.line(c[3],y,c[3],y+7);
-        pdf.text(String(it.quantidade||1).padStart(2,'0'),22,y+4.6,{align:'center'});
-        pdf.text(pdf.splitTextToSize(String(it.descricao||''),78)[0],32,y+4.6);
-        pdf.text(String(it.patrimonio||'—'),114,y+4.6);pdf.text(String(it.condicao||'—'),155,y+4.6);y+=7;
-      });
-      y+=3;sec('II – DO PRAZO');
-      [
-        '2. O prazo de vigência deste contrato será por tempo indeterminado, iniciando-se na data de assinatura, podendo ser rescindido a qualquer tempo, mediante prévia e expressa notificação de qualquer das partes.',
-        '3. A COMODATÁRIA deverá restituir os bens acima especificados nas mesmas condições em que os receberem, cuidando para que não sofram desgaste além dos decorrentes do uso normal, nem se alterem as características visuais (logomarcas, cores, números etc.), sob pena de responder por perdas e danos e ser constituído em mora, bem como por ela responder.',
-        '4. Os danos advindos do mau uso ou negligência na sua conservação serão suportados pela COMODATÁRIA, que arcará com todas as despesas para a devida recuperação do bem.',
-        '5. É vedado à COMODATÁRIA subcomodatar ou locar o bem objeto deste instrumento a terceiros, bem como ceder ou transferir o presente contrato sem prévia autorização, por escrito, da COMODANTE.',
-        '6. A COMODATÁRIA, durante a vigência deste instrumento, responsabilizar-se-á perante terceiros por danos decorrentes de eventuais acidentes que envolvam o equipamento, independentemente de ter ou não contratado seguro para tal fim.',
-        '7. Verificada a dificuldade para retirada dos equipamentos por obstáculo criado pela COMODATÁRIA, será esta responsável pelo pagamento de aluguel à COMODANTE, enquanto perdurar a situação de mora, nos termos do art. 582 do Código Civil, sem prejuízos de perdas e danos, lucros cessantes, juros legais, correção monetária e honorários advocatícios.'
-      ].forEach(x=>par(x));
-      sec('III – DAS OBRIGAÇÕES');
-      par('8. Em caso de turbação ou esbulho da posse do bem por atos de terceiros, a COMODATÁRIA deverá tomar as providências cabíveis a fim de cessar tais atos, bem como comunicar imediatamente tais fatos à COMODANTE.');
-      par('9. A COMODATÁRIA deverá permitir a inspeção do equipamento sempre a COMODANTE solicitar.');
-      par('10. Qualquer tolerância ou concessão das partes quanto ao cumprimento do disposto neste contrato constituir-se-á ato de mera liberalidade, não podendo ser considerado novação.');
-      sec('VI – DA RESCISÃO');
-      par('11. Além do previsto nos itens acima, a rescisão também poderá ocorrer nos seguintes casos:');
-      par('a) atraso no pagamento pela COMODATÁRIA das faturas emitidas pelo COMODANTE;\nb) Falência e/ou recuperação judicial ou extrajudicial;\nc) Insolvência nos negócios, ainda que parcial;\nd) Fatos de responsabilidade da COMODATÁRIA que possam prejudicar o nome e a imagem da COMODANTE, seus produtos e/ou marca;\ne) Alteração do quadro societário, endereço ou da atividade comercial, trespasse do estabelecimento do COMODATÁRIO e/ou cessão dos direitos e obrigações deste contrato sem prévia comunicação e anuência expressa da COMODANTE;\nf) Utilização dos equipamentos para comercialização ou armazenagem de produtos de outras empresas;\ng) Diminuição da quantidade de produtos adquiridos mensalmente, conforme regras estabelecidas em Acordo Comercial, a qual passa a fazer parte do presente instrumento.');
-      par(`h) Caso não atinja em 90 dias o consumo mínimo negociado de ${fmtNum(f.consumo_previsto||0)} pães franceses por dia.`);
-      par('12. Em qualquer caso que motive a rescisão contratual, a COMODATÁRIA atenderá ao prazo máximo de 15 (quinze) dias para disponibilizar os equipamentos para retirada pela COMODANTE. Tendo decorrido o prazo ou havendo a oposição de obstáculos à retirada, a COMODATÁRIA incorrerá em mora e responderá por perdas e danos.');
-      sec('V – DA MULTA');
-      par('Pelo descumprimento da presente avença, a parte infratora pagará, a título de multa não compensatória, o valor correspondente a 20% (vinte por cento) do total de bens comodatados, sem prejuízo do ressarcimento dos danos causados aos mesmos.');
-      sec('VI – DA SUCESSÃO');
-      par('O presente contrato obriga as partes, seus herdeiros e sucessores.');
-      par('As partes elegem o foro da Comarca de Marília/SP, com exclusão de qualquer outro, por mais privilegiado que seja, para dirimir eventuais dúvidas ou litígios decorrentes deste contrato.');
-      par('E assim, por estarem justas e contratadas, as partes assinam e rubricam o presente em 2 (duas) vias de igual teor, juntamente com as duas testemunhas abaixo.');
-      if(y>238)nova();y+=5;pdf.setFontSize(8);pdf.text('Marília-SP, '+dataExtensoComodato()+'.',mr,y,{align:'right'});y+=19;
-      pdf.line(25,y,90,y);pdf.line(120,y,185,y);y+=5;pdf.text('Comodante',57,y,{align:'center'});pdf.text('Comodatária',152,y,{align:'center'});y+=14;
-      pdf.text('Testemunhas:',ml,y);y+=12;pdf.line(25,y,90,y);pdf.line(120,y,185,y);y+=5;pdf.text('1.',18,y);pdf.text('2.',113,y);footer();
+      const pdf=montarComodatoPDF({ct,f,itens,dataTexto:dataExtensoComodato(),abertura:`Pelo presente instrumento particular, de um lado, ${f.razao_social||ref.razao_social||'—'}${fantasia} pessoa jurídica de direito privado devidamente inscrita no Cadastro Nacional da Pessoa Jurídica – CNPJ sob o n.º ${f.cnpj_cpf||ref.cnpj_cpf||'—'}, sediada na ${end||'—'}, doravante denominada CONTRATANTE e, de outro lado, GRESPAN PAES CONGELADOS LTDA, pessoa jurídica de direito privado devidamente inscrita no Cadastro Nacional da Pessoa Jurídica – CNPJ sob o n.º 10.809.214/0001-67, sediada na Av. República, n.º 7000, Distrito Industrial Santo Barion, cidade de Marília, Estado de São Paulo, doravante designada CONTRATADA, resolvem celebrar o presente CONTRATO DE COMODATO, que se regerá pelas seguintes cláusulas e condições:`});
       pdf.save('Contrato de Comodato GRESPAN PÃES x '+String(f.razao_social||ref.razao_social||'CLIENTE').replace(/[\\/:*?"<>|]/g,'-')+'.pdf');
     }catch(e){console.error(e);toast('Não foi possível gerar o contrato de comodato: '+(e.message||e),'error');}
   }
@@ -10671,44 +10701,9 @@ function PaginaEntregasEquipamentos({profile}) {
       if(r.error)return toast(r.error.message,'error');ct=r.data;setComodatoRegistro(ct);
     }
     if(!window.jspdf)return toast('Biblioteca de PDF não carregada.','error');
-    const f=detalheDemanda.fichas_clientes||{},cli=detalheDemanda.clientes||{}, {jsPDF}=window.jspdf,d=new jsPDF({unit:'mm',format:'a4'});
-    let y=14,pag=1;const ml=14,mr=196,w=182;
-    function footer(){d.setDrawColor(225);d.line(ml,284,mr,284);d.setFontSize(6.2);d.setTextColor(105);d.text('GRESPAN PAES CONGELADOS LTDA | Av. República, 7000 | Marília/SP',ml,289);d.text('Página '+pag,mr,289,{align:'right'});}
-    function head(){d.setFont('helvetica','bold');logoGrespanPDF(d,ml,y-6,10);d.setTextColor(35);d.setFontSize(8);d.text('Contrato nº '+(ct.numero||'—'),mr,y,{align:'right'});d.text('Acordo Comercial nº '+(f.acordo_comercial_numero||f.codigo||'—'),mr,y+5,{align:'right'});y+=15;d.setFontSize(11);d.text('INSTRUMENTO PARTICULAR DE CONTRATO DE COMODATO',105,y,{align:'center'});y+=8;}
-    function nova(){footer();d.addPage();pag++;y=14;head();}
-    function par(t,b=false){d.setFont('helvetica',b?'bold':'normal');d.setFontSize(8.1);d.setTextColor(25);const ls=d.splitTextToSize(String(t||''),w),hh=ls.length*3.65+2;if(y+hh>279)nova();d.text(ls,ml,y);y+=hh;}
-    function sec(t){y+=1;par(t,true);}
-    head();
+    const f=detalheDemanda.fichas_clientes||{},cli=detalheDemanda.clientes||{};
     const end=[f.rua,f.numero,f.bairro,f.cidade,f.estado,f.cep].filter(Boolean).join(', ');
-    par(`Pelo presente instrumento particular, de um lado, ${f.razao_social||nomeCliente(detalheDemanda)}, pessoa jurídica de direito privado devidamente inscrita no Cadastro Nacional da Pessoa Jurídica – CNPJ sob o n.º ${f.cnpj_cpf||cli.cnpj_cpf||'—'}, sediada na ${end}, doravante denominada CONTRATANTE e, de outro lado, GRESPAN PAES CONGELADOS LTDA, pessoa jurídica de direito privado devidamente inscrita no Cadastro Nacional da Pessoa Jurídica – CNPJ sob o n.º 10.809.214/0001-67, sediada na Av. República, n.º 7000, Distrito Industrial Santo Barion, cidade de Marília, Estado de São Paulo, doravante designada CONTRATADA, resolvem celebrar o presente CONTRATO DE COMODATO, que se regerá pelas seguintes cláusulas e condições:`);
-    sec('I – DO OBJETO');
-    par('1. A COMODANTE, na qualidade de legítima proprietária do(s) bem(ns) abaixo relacionados, transfere-os neste ato, a título de comodato, o direito de uso e gozo à COMODATÁRIA, a qual se obriga a utilizá-los exclusivamente para acondicionar, armazenar e comercializar os produtos da COMODANTE, conservando-os como se lhe pertencessem:');
-    if(y+10+comodatoItens.length*7>278)nova();
-    const c=[14,30,112,153,196];d.setFillColor(245);d.rect(c[0],y,182,7,'F');d.setDrawColor(160);d.setFont('helvetica','bold');d.setFontSize(7);
-    ['QTDE','DESCRIÇÃO','PATRIMÔNIO','CONDIÇÃO'].forEach((t,i)=>d.text(t,(c[i]+c[i+1])/2,y+4.6,{align:'center'}));y+=7;
-    comodatoItens.forEach(it=>{if(y+7>278)nova();d.setFont('helvetica','normal');d.setFontSize(7);d.rect(c[0],y,182,7);d.line(c[1],y,c[1],y+7);d.line(c[2],y,c[2],y+7);d.line(c[3],y,c[3],y+7);d.text(String(it.quantidade||1).padStart(2,'0'),22,y+4.6,{align:'center'});d.text(d.splitTextToSize(String(it.descricao||''),78)[0],32,y+4.6);d.text(String(it.patrimonio||'—'),114,y+4.6);d.text(String(it.condicao||'—'),155,y+4.6);y+=7;});
-    y+=3;sec('II – DO PRAZO');
-    [
-      '2. O prazo de vigência deste contrato será por tempo indeterminado, iniciando-se na data de assinatura, podendo ser rescindido a qualquer tempo, mediante prévia e expressa notificação de qualquer das partes.',
-      '3. A COMODATÁRIA deverá restituir os bens acima especificados nas mesmas condições em que os receberem, cuidando para que não sofram desgaste além dos decorrentes do uso normal, nem se alterem as características visuais (logomarcas, cores, números etc.), sob pena de responder por perdas e danos e ser constituído em mora, bem como por ela responder.',
-      '4. Os danos advindos do mau uso ou negligência na sua conservação serão suportados pela COMODATÁRIA, que arcará com todas as despesas para a devida recuperação do bem.',
-      '5. É vedado à COMODATÁRIA subcomodatar ou locar o bem objeto deste instrumento a terceiros, bem como ceder ou transferir o presente contrato sem prévia autorização, por escrito, da COMODANTE.',
-      '6. A COMODATÁRIA, durante a vigência deste instrumento, responsabilizar-se-á perante terceiros por danos decorrentes de eventuais acidentes que envolvam o equipamento, independentemente de ter ou não contratado seguro para tal fim.',
-      '7. Verificada a dificuldade para retirada dos equipamentos por obstáculo criado pela COMODATÁRIA, será esta responsável pelo pagamento de aluguel à COMODANTE, enquanto perdurar a situação de mora, nos termos do art. 582 do Código Civil, sem prejuízos de perdas e danos, lucros cessantes, juros legais, correção monetária e honorários advocatícios.'
-    ].forEach(x=>par(x));
-    sec('III – DAS OBRIGAÇÕES');
-    par('8. Em caso de turbação ou esbulho da posse do bem por atos de terceiros, a COMODATÁRIA deverá tomar as providências cabíveis a fim de cessar tais atos, bem como comunicar imediatamente tais fatos à COMODANTE.');
-    par('9. A COMODATÁRIA deverá permitir a inspeção do equipamento sempre a COMODANTE solicitar.');
-    par('10. Qualquer tolerância ou concessão das partes quanto ao cumprimento do disposto neste contrato constituir-se-á ato de mera liberalidade, não podendo ser considerado novação.');
-    sec('VI – DA RESCISÃO');
-    par('11. Além do previsto nos itens acima, a rescisão também poderá ocorrer nos seguintes casos:');
-    par('a) atraso no pagamento pela COMODATÁRIA das faturas emitidas pelo COMODANTE;\nb) Falência e/ou recuperação judicial ou extrajudicial;\nc) Insolvência nos negócios, ainda que parcial;\nd) Fatos de responsabilidade da COMODATÁRIA que possam prejudicar o nome e a imagem da COMODANTE, seus produtos e/ou marca;\ne) Alteração do quadro societário, endereço ou da atividade comercial, trespasse do estabelecimento do COMODATÁRIO e/ou cessão dos direitos e obrigações deste contrato sem prévia comunicação e anuência expressa da COMODANTE;\nf) Utilização dos equipamentos para comercialização ou armazenagem de produtos de outras empresas;\ng) Diminuição da quantidade de produtos adquiridos mensalmente, conforme regras estabelecidas em Acordo Comercial, a qual passa a fazer parte do presente instrumento.');
-    par(`h) Caso não atinja em 90 dias o consumo mínimo negociado de ${fmtNum(f.consumo_previsto||0)} pães franceses por dia.`);
-    par('12. Em qualquer caso que motive a rescisão contratual, a COMODATÁRIA atenderá ao prazo máximo de 15 (quinze) dias para disponibilizar os equipamentos para retirada pela COMODANTE. Tendo decorrido o prazo ou havendo a oposição de obstáculos à retirada, a COMODATÁRIA incorrerá em mora e responderá por perdas e danos.');
-    sec('V – DA MULTA');par('Pelo descumprimento da presente avença, a parte infratora pagará, a título de multa não compensatória, o valor correspondente a 20% (vinte por cento) do total de bens comodatados, sem prejuízo do ressarcimento dos danos causados aos mesmos.');
-    sec('VI – DA SUCESSÃO');par('O presente contrato obriga as partes, seus herdeiros e sucessores.');par('As partes elegem o foro da Comarca de Marília/SP, com exclusão de qualquer outro, por mais privilegiado que seja, para dirimir eventuais dúvidas ou litígios decorrentes deste contrato.');
-    par('E assim, por estarem justas e contratadas, as partes assinam e rubricam o presente em 2 (duas) vias de igual teor, juntamente com as duas testemunhas abaixo.');
-    if(y>238)nova();y+=5;d.setFontSize(8);d.text('Marília-SP, '+dataExtensoBR()+'.',mr,y,{align:'right'});y+=19;d.line(25,y,90,y);d.line(120,y,185,y);y+=5;d.text('Comodante',57,y,{align:'center'});d.text('Comodatária',152,y,{align:'center'});y+=14;d.text('Testemunhas:',ml,y);y+=12;d.line(25,y,90,y);d.line(120,y,185,y);y+=5;d.text('1.',18,y);d.text('2.',113,y);footer();
+    const d=montarComodatoPDF({ct,f,itens:comodatoItens,dataTexto:dataExtensoBR(),abertura:`Pelo presente instrumento particular, de um lado, ${f.razao_social||nomeCliente(detalheDemanda)}, pessoa jurídica de direito privado devidamente inscrita no Cadastro Nacional da Pessoa Jurídica – CNPJ sob o n.º ${f.cnpj_cpf||cli.cnpj_cpf||'—'}, sediada na ${end}, doravante denominada CONTRATANTE e, de outro lado, GRESPAN PAES CONGELADOS LTDA, pessoa jurídica de direito privado devidamente inscrita no Cadastro Nacional da Pessoa Jurídica – CNPJ sob o n.º 10.809.214/0001-67, sediada na Av. República, n.º 7000, Distrito Industrial Santo Barion, cidade de Marília, Estado de São Paulo, doravante designada CONTRATADA, resolvem celebrar o presente CONTRATO DE COMODATO, que se regerá pelas seguintes cláusulas e condições:`});
     d.save('Contrato de Comodato GRESPAN PÃES x '+String(f.razao_social||nomeCliente(detalheDemanda)||'CLIENTE').replace(/[\\/:*?"<>|]/g,'-')+'.pdf');
   }
 
