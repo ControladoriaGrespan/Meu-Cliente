@@ -6064,6 +6064,10 @@ function PaginaSolicitacoes({ profile, visao, modulo, ehPreview, onChanged }) {
   // Cancelamento pelo Administrador: { s, motivo, salvando }
   const [cancelando,setCancelando] = useState(null);
   const adminReal = profile.papel==='admin' && !ehPreview;
+  // Baixa manual da bonificação com o número do pedido do Protheus (pedido não digitado no Meu Cliente).
+  const [baixasBonificacao,setBaixasBonificacao]=useState({});
+  const [baixando,setBaixando]=useState(null);
+  const [corrigindoBaixa,setCorrigindoBaixa]=useState(null);
   async function confirmarCancelamento(){
     const x=cancelando;if(!x||x.salvando)return;
     const motivo=String(x.motivo||'').trim();
@@ -6244,8 +6248,63 @@ function PaginaSolicitacoes({ profile, visao, modulo, ehPreview, onChanged }) {
     await carregar();
   }
 
+  const pedidoProtheusValido=v=>/^\d{1,6}$/.test(v)&&Number(v)>0;
+  const qtdBaixa=v=>Number(String(v??'').trim().replace(',','.'));
+  async function carregarBaixasBonificacao(){
+    const {data,error}=await sb.from('solicitacao_bonificacao_baixas')
+      .select('solicitacao_id,lote,pedido_protheus,baixado_em').order('baixado_em').range(0,4999);
+    if(error){console.warn('Baixas de bonificação indisponíveis:',error);return;}
+    const mapa={};
+    (data||[]).forEach(b=>{const l=(mapa[b.solicitacao_id]??=[]);
+      if(!l.some(x=>x.lote===b.lote))l.push({lote:b.lote,pedido:b.pedido_protheus,em:b.baixado_em});});
+    setBaixasBonificacao(mapa);
+  }
+  async function abrirBaixaBonificacao(sol){
+    setBaixando({s:sol,dados:null,pedido:'',qtds:{},salvando:false});
+    const {data,error}=await sb.rpc('mc_bonificacao_baixas_dados',{p_solicitacao_id:sol.id});
+    if(error||!data){setBaixando(null);return toast('Não foi possível abrir a conclusão: '+(error?error.message:'sem dados'),'error');}
+    const qtds={};
+    (data.itens||[]).forEach(i=>{if(Number(i.saldo)>0)qtds[i.produto_id]=String(Number(i.saldo)).replace('.',',');});
+    setBaixando(a=>a&&a.s.id===sol.id?{...a,dados:data,qtds}:a);
+  }
+  async function confirmarBaixaBonificacao(){
+    const x=baixando;if(!x||!x.dados||x.salvando)return;
+    const pedido=x.pedido.trim();
+    if(!pedidoProtheusValido(pedido))return toast('Informe o número do pedido do Protheus: somente números, até 6 dígitos.','error');
+    const itens=[];
+    for(const i of (x.dados.itens||[]).filter(i=>Number(i.saldo)>0)){
+      const txt=String(x.qtds[i.produto_id]??'').trim();
+      if(!txt||(/^[0.,]+$/.test(txt)&&qtdBaixa(txt)===0))continue;
+      if(!/^\d+([.,]\d{1,3})?$/.test(txt))return toast('Quantidade inválida no item '+i.codigo+'. Use números com até 3 casas decimais.','error');
+      const q=qtdBaixa(txt);
+      if(q>Number(i.saldo))return toast('A quantidade do item '+i.codigo+' passa do saldo ('+fmtNum(i.saldo)+').','error');
+      itens.push({produto_id:i.produto_id,quantidade:q});
+    }
+    if(!itens.length)return toast('Informe a quantidade atendida de pelo menos um item.','error');
+    setBaixando({...x,salvando:true});
+    const {data,error}=await sb.rpc('mc_baixar_bonificacao_protheus',{p_solicitacao_id:x.s.id,p_pedido_protheus:pedido,p_itens:itens});
+    if(error){setBaixando({...x,salvando:false});return toast('Não foi possível concluir: '+error.message,'error');}
+    setBaixando(null);
+    const numero=(data&&data.pedido_protheus)||pedido;
+    toast(data&&data.situacao==='concluida'?'Bonificação concluída · Pedido Protheus '+numero+'.'
+      :'Baixa parcial registrada · Pedido Protheus '+numero+'. A bonificação continua em Pendente Realização até zerar o saldo.','success');
+    await carregar();onChanged&&onChanged();
+  }
+  async function confirmarCorrecaoBaixa(){
+    const x=corrigindoBaixa;if(!x||x.salvando)return;
+    const numero=x.numero.trim();
+    if(!pedidoProtheusValido(numero))return toast('Informe o número do pedido do Protheus: somente números, até 6 dígitos.','error');
+    setCorrigindoBaixa({...x,salvando:true});
+    const {data,error}=await sb.rpc('mc_corrigir_pedido_baixa_bonificacao',{p_lote:x.lote,p_pedido_protheus:numero});
+    if(error){setCorrigindoBaixa({...x,salvando:false});return toast('Número não corrigido: '+error.message,'error');}
+    setCorrigindoBaixa(null);
+    toast('Pedido Protheus corrigido para '+((data&&data.pedido_protheus)||numero)+'.','success');
+    carregarBaixasBonificacao();
+  }
+
   useEffect(() => { carregar(); }, [visao,modulo,profile.id]);
   async function carregar() {
+    carregarBaixasBonificacao();
     setErroConsultaSolicitacoes('');
     setErroItensSolicitacoes('');
     setErroRotasSolicitacoes('');
@@ -6336,6 +6395,48 @@ function PaginaSolicitacoes({ profile, visao, modulo, ehPreview, onChanged }) {
             ...[String(v.mes||'').slice(0,7).split('-').reverse().join('/'),v.codigo,v.descricao,
               fmtNum(v.quantidade)+' '+v.unidade,v.kg===null?'—':fmtNum(v.kg),fmtMoeda(v.valor_rs)]
               .map(c=>h('td',{style:{padding:7,borderTop:'1px solid var(--border)'}},c)))))))),
+    baixando && (()=>{
+      const x=baixando,pend=((x.dados&&x.dados.itens)||[]).filter(i=>Number(i.saldo)>0);
+      const parcial=pend.some(i=>{const t=String(x.qtds[i.produto_id]??'').trim();return !t||!(qtdBaixa(t)>=Number(i.saldo));});
+      return h(Modal,{titulo:'Concluir bonificação',largo:true,
+        sub:(x.s.codigo?x.s.codigo+' · ':'')+identificacaoCliente(x.s.clientes),
+        onClose:()=>!x.salvando&&setBaixando(null),
+        acoes:h(React.Fragment,null,
+          h('button',{className:'btn btn-secondary',disabled:x.salvando,onClick:()=>setBaixando(null)},'Voltar'),
+          h('button',{className:'btn btn-success',disabled:x.salvando||!pend.length,onClick:confirmarBaixaBonificacao},
+            x.salvando?'Salvando...':parcial?'Registrar baixa parcial':'Concluir bonificação'))},
+        !x.dados?h('p',null,'Consultando o saldo da bonificação…'):h(React.Fragment,null,
+          h('div',{className:'page-sub',style:{marginBottom:10}},'Use quando o pedido foi digitado direto no Protheus. Se o pedido atendeu só parte da bonificação, ajuste as quantidades: ela continua em Pendente Realização até o saldo zerar.'),
+          h(Campo,{label:'Número do pedido do Protheus',obrigatorio:true},
+            h('input',{className:'form-input',inputMode:'numeric',maxLength:6,autoFocus:true,style:{maxWidth:220},
+              'aria-label':'Número do pedido do Protheus',placeholder:'Ex.: 123456',value:x.pedido,disabled:x.salvando,
+              onChange:e=>{const v=e.target.value.replace(/\D/g,'').slice(0,6);setBaixando(a=>a?{...a,pedido:v}:a);}})),
+          h('div',{className:'table-wrap',style:{marginTop:6}},h('table',null,
+            h('thead',null,h('tr',null,['Produto','Aprovado','Saldo','Atendido neste pedido'].map(t=>h('th',{key:t},t)))),
+            h('tbody',null,(x.dados.itens||[]).map(i=>h('tr',{key:i.produto_id},
+              h('td',null,h('b',{className:'mono'},i.codigo),' '+(i.descricao||'')),
+              h('td',{className:'mono'},fmtNum(i.aprovada)+' '+(i.unidade||'')),
+              h('td',{className:'mono'},fmtNum(i.saldo)+' '+(i.unidade||'')),
+              h('td',null,Number(i.saldo)>0
+                ?h('input',{className:'form-input',inputMode:'decimal',style:{maxWidth:120},'aria-label':'Atendido neste pedido · '+i.codigo,
+                    value:x.qtds[i.produto_id]??'',disabled:x.salvando,
+                    onChange:e=>{const v=e.target.value;setBaixando(a=>a?{...a,qtds:{...a.qtds,[i.produto_id]:v}}:a);}})
+                :h('span',{className:'badge badge-green'},'Atendido'))))))),
+          (x.dados.baixas||[]).length>0&&h('div',{className:'page-sub',style:{marginTop:10}},'Baixas já registradas: '+
+            x.dados.baixas.map(b=>'Pedido '+b.pedido_protheus+' ('+(b.itens||[]).map(i=>fmtNum(i.quantidade)+' '+(i.unidade||'')+' '+i.codigo).join(', ')+')').join(' · ')),
+          x.dados.em_pedidos&&h('div',{className:'page-sub',style:{marginTop:6}},'Parte desta bonificação já foi apropriada em pedido do Meu Cliente; o saldo acima já considera isso.')));
+    })(),
+    corrigindoBaixa && h(Modal,{titulo:'Corrigir pedido do Protheus',
+      sub:(corrigindoBaixa.codigo?corrigindoBaixa.codigo+' · ':'')+'número atual '+corrigindoBaixa.atual,
+      onClose:()=>!corrigindoBaixa.salvando&&setCorrigindoBaixa(null),
+      acoes:h(React.Fragment,null,
+        h('button',{className:'btn btn-secondary',disabled:corrigindoBaixa.salvando,onClick:()=>setCorrigindoBaixa(null)},'Voltar'),
+        h('button',{className:'btn btn-primary',disabled:corrigindoBaixa.salvando,onClick:confirmarCorrecaoBaixa},corrigindoBaixa.salvando?'Salvando...':'Salvar número'))},
+      h('div',{className:'page-sub',style:{marginBottom:10}},'Só o número do pedido é alterado. As quantidades baixadas e a situação da bonificação não mudam. O número anterior fica registrado.'),
+      h(Campo,{label:'Número correto do pedido do Protheus',obrigatorio:true},
+        h('input',{className:'form-input',inputMode:'numeric',maxLength:6,autoFocus:true,style:{maxWidth:220},
+          'aria-label':'Número correto do pedido do Protheus',value:corrigindoBaixa.numero,disabled:corrigindoBaixa.salvando,
+          onChange:e=>{const v=e.target.value.replace(/\D/g,'').slice(0,6);setCorrigindoBaixa(a=>a?{...a,numero:v}:a);}}))),
     cancelando && h(Modal,{
       titulo:'Cancelar solicitação',
       sub:(cancelando.s.codigo?cancelando.s.codigo+' · ':'')+identificacaoCliente(cancelando.s.clientes),
@@ -6426,6 +6527,23 @@ function PaginaSolicitacoes({ profile, visao, modulo, ehPreview, onChanged }) {
               adminReal && !['cancelada','concluida','vinculada'].includes(String(x.status_fluxo||'')) && subStatus!=='concluido' &&
                 h('div',{style:{display:'flex',justifyContent:'flex-end',marginTop:-5,marginBottom:12}},
                   h('button',{className:'btn btn-danger btn-sm',onClick:()=>setCancelando({s:x,motivo:'',salvando:false})},'Cancelar solicitação')),
+              x.categoria==='bonificacao' && (baixasBonificacao[x.id]||[]).length>0 &&
+                h('div',{className:'card',style:{marginTop:-5,marginBottom:12,padding:12,fontSize:12,display:'flex',gap:8,flexWrap:'wrap',alignItems:'center'}},
+                  h('strong',null,'Pedido Protheus:'),
+                  baixasBonificacao[x.id].map(b=>h('span',{key:b.lote,style:{display:'inline-flex',gap:6,alignItems:'center'}},
+                    h('span',{className:'badge badge-blue',title:'Baixa registrada em '+fmtData(b.em)},b.pedido),
+                    adminReal&&h('button',{className:'btn btn-secondary btn-sm',
+                      onClick:()=>setCorrigindoBaixa({lote:b.lote,atual:b.pedido,codigo:x.codigo,numero:'',salvando:false})},'Corrigir nº'))),
+                  x.status_fluxo==='aprovada'&&h('span',{className:'page-sub'},'Baixa parcial: ainda há saldo a atender.')),
+              podeConcluirAdm && subStatus==='realizacao' && x.categoria==='bonificacao' &&
+                x.status_fluxo==='aprovada' && !x.pedido_id &&
+                h('div',{className:'card',style:{marginTop:-5,marginBottom:12,padding:12,
+                  borderColor:'var(--accent)',display:'flex',alignItems:'center',
+                  justifyContent:'space-between',gap:10,flexWrap:'wrap'}},
+                  h('span',{style:{fontSize:12}},
+                    'Pedido digitado direto no Protheus? Conclua informando o número do pedido.'),
+                  h('button',{className:'btn btn-success btn-sm',disabled:!!baixando,
+                    onClick:()=>abrirBaixaBonificacao(x)},'✓ Concluir')),
               podeConcluirAdm && subStatus==='realizacao' &&
                 ['bonificacao','amostra'].includes(x.categoria) &&
                 x.status_fluxo==='vinculada' &&
@@ -8773,7 +8891,7 @@ function montarRelatorioBonificacoes(sols){
         ROLE_LABELS[m.papel]||m.papel||'',m.observacao||'',STATUS_BONIFICACAO_RELATORIO[s.status]||s.status||'',
         s.modalidade==='desconto'?'Desconto no pedido':s.modalidade==='acrescimo'?'Acréscimo ao pedido':(s.modalidade||''),motivo,
         s.cliente_codigo||'',s.cliente||'',s.nome_fantasia||'',s.vendedor||'',s.supervisor||'',s.coordenador||'',
-        it.produto_codigo||'',it.produto||'',it.unidade||'',qtd,s.tabela||'',preco??'',valor??'',s.pedido||'']}));
+        it.produto_codigo||'',it.produto||'',it.unidade||'',qtd,s.tabela||'',preco??'',valor??'',s.pedido||s.pedido_protheus||'']}));
     });
   });
   const resumo=[...grupos.values()].sort((a,b)=>a.mes.localeCompare(b.mes)||String(a.s.cliente||'').localeCompare(String(b.s.cliente||''))||String(a.it.produto_codigo||'').localeCompare(String(b.it.produto_codigo||'')))
