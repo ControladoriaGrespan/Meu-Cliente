@@ -2367,8 +2367,11 @@ const clausulasComodato=f=>[
 ];
 // Comodato de Envio: o contrato só é gerado com patrimônio e NF de todos os equipamentos.
 const comodatoCampoVazio=v=>{const t=String(v==null?'':v).trim();return !t||/^[—\-]+$/.test(t);};
-const comodatoPendencias=itens=>(itens||[]).filter(it=>comodatoCampoVazio(it.patrimonio)||comodatoCampoVazio(it.nota_fiscal));
-const AVISO_COMODATO_PENDENTE='Preencha o patrimônio e a NF de todos os equipamentos para liberar o contrato.';
+// Assadeira e esteira não têm patrimônio: só a NF é exigida. Vale pela descrição que COMEÇA com a palavra
+// ("FORNO GÁS 5 ESTEIRAS" e "CÂMARA CLIMÁTICA 20 ESTEIRAS" continuam exigindo patrimônio).
+const comodatoSemPatrimonio=it=>/^(ASSADEIRA|ESTEIRA)/.test(String((it&&it.descricao)||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').trim().toUpperCase());
+const comodatoPendencias=itens=>(itens||[]).filter(it=>(!comodatoSemPatrimonio(it)&&comodatoCampoVazio(it.patrimonio))||comodatoCampoVazio(it.nota_fiscal));
+const AVISO_COMODATO_PENDENTE='Preencha o patrimônio e a NF de todos os equipamentos para liberar o contrato (assadeira e esteira: só a NF).';
 // Mesmo documento em Word (.doc): mesmo texto e mesma tabela do PDF, na letra que o PDF usou para caber em uma página.
 function baixarComodatoWord(o,nomeArquivo){
   const {ct,f,itens,abertura,dataTexto}=o;
@@ -5689,7 +5692,7 @@ function PaginaPendencias({ profile, visao, ehPreview, onChanged }) {
     setComodatoDados({...x,salvando:true});
     try{
       for(const it of itens.filter(it=>it.id)){
-        const {error}=await sb.from('comodato_equipamentos').update({patrimonio:it.patrimonio,nota_fiscal:it.nota_fiscal}).eq('id',it.id);
+        const {error}=await sb.from('comodato_equipamentos').update({patrimonio:it.patrimonio||null,nota_fiscal:it.nota_fiscal}).eq('id',it.id);
         if(error)throw error;
       }
       await emitirComodatoFila(x.dem,x.f,itens,x.formato);
@@ -5869,7 +5872,7 @@ function PaginaPendencias({ profile, visao, ehPreview, onChanged }) {
         h('thead',null,h('tr',null,['Qtde','Descrição','Patrimônio *','Condição','NF *'].map(t=>h('th',{key:t},t)))),
         h('tbody',null,comodatoDados.itens.map(it=>h('tr',{key:it._k},
           h('td',null,String(it.quantidade||1)),h('td',null,it.descricao||''),
-          h('td',null,h(Input,{value:it.patrimonio,placeholder:'Obrigatório','aria-label':'Patrimônio · '+(it.descricao||''),disabled:comodatoDados.salvando,
+          h('td',null,h(Input,{value:it.patrimonio,placeholder:comodatoSemPatrimonio(it)?'Não tem':'Obrigatório','aria-label':'Patrimônio · '+(it.descricao||''),disabled:comodatoDados.salvando,
             onChange:e=>{const v=e.target.value;setComodatoDados(a=>a?{...a,itens:a.itens.map(z=>z._k===it._k?{...z,patrimonio:v}:z)}:a);}})),
           h('td',null,it.condicao||'—'),
           h('td',null,h(Input,{value:it.nota_fiscal,placeholder:'Obrigatório','aria-label':'NF · '+(it.descricao||''),disabled:comodatoDados.salvando,
@@ -10902,7 +10905,7 @@ function PaginaEntregasEquipamentos({profile}) {
                 h('tbody',null,...(Array.isArray(comodatoItens)?comodatoItens:[]).filter(it=>it&&it.id).map(it=>h('tr',{key:it.id},
                   h('td',null,h(Input,{type:'number',min:1,value:it.quantidade||1,onChange:e=>setComodatoItem(it.id,'quantidade',e.target.value)})),
                   h('td',null,h(Input,{value:it.descricao||'',onChange:e=>setComodatoItem(it.id,'descricao',e.target.value)})),
-                  h('td',null,h(Input,{value:it.patrimonio||'',placeholder:'Obrigatório',onChange:e=>setComodatoItem(it.id,'patrimonio',e.target.value)})),
+                  h('td',null,h(Input,{value:it.patrimonio||'',placeholder:comodatoSemPatrimonio(it)?'Não tem':'Obrigatório',onChange:e=>setComodatoItem(it.id,'patrimonio',e.target.value)})),
                   h('td',null,h(Select,{opcoes:['NOVO','SEMI NOVO','USADO'],value:it.condicao||'',onChange:e=>setComodatoItem(it.id,'condicao',e.target.value)})),
                   h('td',null,h(Input,{value:it.nota_fiscal||'',placeholder:'Obrigatório',onChange:e=>setComodatoItem(it.id,'nota_fiscal',e.target.value)}))))))),
           (Array.isArray(comodatoItens)?comodatoItens:[]).length>0&&h('button',{className:'btn btn-secondary btn-sm',style:{marginTop:12},disabled:salvandoComodato,onClick:salvarComodatoItens},salvandoComodato?'Salvando...':'Salvar equipamentos'),
