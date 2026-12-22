@@ -699,7 +699,7 @@ function menuForModulo(modulo, papel, papelReal=papel) {
       ...(papel==='admin'&&papelReal==='admin'?[{id:'relatorio_acoes_promocionais',label:'Ação Promocional'}]:[])]},
     ...(papel==='gestao_adm_vendas'?[{id:'usuarios_gestao',label:'Usuários',icon:'⚙'}]:[])];
   if(modulo==='financeiro') return [{id:'pendencias',label:'Pendências',icon:'⚑'},{id:'analise_viabilidade',label:'Análise de Viabilidade',icon:'▥'},{id:'fichas',label:'Fichas',icon:'≡'}];
-  if(modulo==='manutencao') return [...(['manutencao','diretoria','admin'].includes(papelReal)?[{id:'dashboard_manutencao',label:'Dashboard',icon:'◳'}]:[]),{id:'pendencias',label:'Pendências',icon:'⚑'},{id:'entregas_equipamentos',label:'Entregas e Rotas',icon:'⌖'},{id:'cadastro_caminhoes',label:'Cadastro',icon:'▤'}];
+  if(modulo==='manutencao') return [...(['manutencao','diretoria','admin'].includes(papelReal)?[{id:'dashboard_manutencao',label:'Dashboard',icon:'◳'},{id:'relatorio_manutencao',label:'Relatório',icon:'▦'}]:[]),{id:'pendencias',label:'Pendências',icon:'⚑'},{id:'entregas_equipamentos',label:'Entregas e Rotas',icon:'⌖'},{id:'cadastro_caminhoes',label:'Cadastro',icon:'▤'}];
   if(modulo==='administracao') return [
     {id:'dashboard_admin',label:'Dashboard',icon:'◳'},
     ...(papel==='admin'?[{id:'gamificacao',label:'Gamificação Comercial',icon:'★'}]:[]),
@@ -8819,6 +8819,289 @@ function PaginaDashboardManutencao({podeVerFicha}){
               h('td',null,h('b',null,diasTxt(geral.media))),h('td',null,diasTxt(geral.menor)),h('td',null,diasTxt(geral.maior)))))))));
 }
 
+// =====================================================================
+// PAGINA: RELATÓRIO GERAL DA MANUTENÇÃO
+// =====================================================================
+// Usa os mesmos dados do Dashboard (mc_dashboard_manutencao) e a data das rotas de Entregas e Rotas. Consulta apenas.
+const STATUS_REL_MANUTENCAO=[['sem_demanda','Sem entrega criada','badge-gray','E5E7EB'],['pendente','Pendente','badge-yellow','FFF1C2'],
+  ['ag_rota','Ag. Rota','badge-yellow','FDDCB5'],['roteirizada','Roteirizado','badge-blue','D6E6FF'],
+  ['programada','Agendada','badge-blue','D9D6FF'],['concluida','Concluído','badge-green','CFEFDB']];
+const BASES_DATA_REL_MANUTENCAO=[['entrada','Entrada na Manutenção'],['rota','Data da rota (programação)'],['conclusao','Conclusão']];
+const relManutDataBr=t=>t?String(t).slice(0,10).split('-').reverse().join('/'):'';
+const relManutSerialDia=t=>{const m=/^(\d{4})-(\d\d)-(\d\d)/.exec(t||'');return m?Date.UTC(+m[1],+m[2]-1,+m[3])/86400000+25569:'';};
+function linhaRelatorioManutencao(d,rotas,hoje){
+  const txt=v=>String(v||'').replace(/\s+/g,' ').trim();
+  const ents=d.entregas||[];
+  const concluida=d.status==='concluida';
+  const base=concluida?ents:ents.filter(e=>!e.concluida_em);
+  const codigos=[...new Set(base.flatMap(e=>String(e.rota||'').split(',').map(c=>c.trim()).filter(Boolean)))];
+  const datasRota=[...new Set(codigos.map(c=>rotas[c]&&rotas[c].data_rota).filter(Boolean))].sort();
+  const dataRota=concluida?(datasRota[datasRota.length-1]||''):(datasRota[0]||'');
+  const dataAlvo=[...new Set(base.map(e=>e.data_prevista).filter(Boolean))].sort()[0]||'';
+  const emRota=['roteirizada','programada'].includes(d.status);
+  const vencida=!concluida&&!!dataRota&&dataRota<hoje;
+  const faixa=concluida?'feito':(emRota||dataRota)?'programado':'a_programar';
+  const programacao=concluida?'Concluído em '+relManutDataBr(d.concluida_em)
+    :dataRota?'Programado para '+relManutDataBr(dataRota)+(vencida?' (data vencida)':'')
+    :emRota?'Em rota, sem data informada'
+    :d.status==='ag_rota'?'Aguardando rota':d.status==='pendente'?'Pendente na Manutenção':'Aprovada, sem entrega criada';
+  const entrada=String(d.entrada_em||'').slice(0,10);
+  const diasAberto=concluida||!entrada?null:Math.max(0,Math.round((Date.parse(hoje+'T00:00:00Z')-Date.parse(entrada+'T00:00:00Z'))/86400000));
+  const feitas=ents.filter(e=>e.concluida_em).length;
+  return {d,concluida,faixa,vencida,programacao,dataRota,dataAlvo,datasRota,rota:codigos.join(', '),entrada,
+    conclusao:String(d.concluida_em||'').slice(0,10),diasAberto,
+    partes:ents.length>1?feitas+' de '+ents.length+' concluída(s)':'',
+    obs:[...new Set(ents.map(e=>txt(e.observacao)).filter(Boolean))].join(' | '),
+    tipoNome:(TIPOS_DASH_MANUTENCAO.find(t=>t[0]===d.tipo)||[])[1]||d.tipo||'',
+    statusNome:(STATUS_REL_MANUTENCAO.find(s=>s[0]===d.status)||[])[1]||d.status||'',
+    clienteNome:[d.cliente_codigo,d.cliente].filter(Boolean).join(' — ')||'—',
+    cidadeUf:(d.cidade||'')+(d.estado?'/'+d.estado:'')};
+}
+// Biblioteca de Excel com formatação (cores, negrito, bordas). É carregada só na exportação
+// e não substitui a biblioteca usada no restante do sistema.
+let xlsxEstiloCarregando=null;
+function carregarXlsxComEstilo(){
+  if(window.XLSXEstilo)return Promise.resolve(window.XLSXEstilo);
+  if(!xlsxEstiloCarregando)xlsxEstiloCarregando=new Promise(resolve=>{
+    const original=window.XLSX;
+    const sc=document.createElement('script');
+    sc.src='https://cdn.jsdelivr.net/npm/xlsx-js-style@1.2.0/dist/xlsx.bundle.js';
+    sc.integrity='sha384-OUW9euuUyxyHcAhTqbhI+Iyb8LMssXt/cpz0yXhs9UWG2/R/uaWdakx/4cfww7Vb';
+    sc.crossOrigin='anonymous';
+    sc.onload=()=>{
+      const novo=window.XLSX;window.XLSX=original;
+      if(novo&&novo!==original&&novo.style_version){window.XLSXEstilo=novo;resolve(novo);}
+      else{xlsxEstiloCarregando=null;resolve(null);}
+    };
+    sc.onerror=()=>{window.XLSX=original;xlsxEstiloCarregando=null;resolve(null);};
+    document.head.appendChild(sc);
+  });
+  return xlsxEstiloCarregando;
+}
+function exportarRelatorioManutencaoXlsx(X,nome,rel){
+  const borda={style:'thin',color:{rgb:'D0D5DD'}};
+  const bordas={top:borda,bottom:borda,left:borda,right:borda};
+  const estilo=o=>({font:{name:'Calibri',sz:o.sz||10,bold:!!o.bold,color:{rgb:o.cor||'1F2937'}},
+    alignment:{vertical:'center',horizontal:o.h||'left',wrapText:!!o.wrap},
+    ...(o.semBorda?{}:{border:bordas}),...(o.fundo?{fill:{patternType:'solid',fgColor:{rgb:o.fundo}}}:{}),...(o.fmt?{numFmt:o.fmt}:{})});
+  const CAB={bold:true,cor:'FFFFFF',fundo:'B42318',h:'center',wrap:true};
+  const corStatus=Object.fromEntries(STATUS_REL_MANUTENCAO.map(s=>[s[1],s[3]]));
+  const celula=(ws,r,c)=>{const ref=X.utils.encode_cell({r,c});if(!ws[ref])ws[ref]={t:'s',v:''};return ws[ref];};
+  const wb=X.utils.book_new();
+
+  // ---- Aba Resumo ----
+  const nCols=rel.matriz.colunas.length;
+  const aoa=[[rel.titulo],[rel.geradoEm],...rel.filtros.map(f=>[f]),[],['Indicadores','Quantidade'],...rel.indicadores,[],
+    ['Demandas por tipo e situação'],rel.matriz.colunas,...rel.matriz.linhas];
+  const ws=X.utils.aoa_to_sheet(aoa);
+  const lIndic=2+rel.filtros.length+1,lMatTit=lIndic+1+rel.indicadores.length+1,lMatCab=lMatTit+1;
+  ws['!merges']=[0,1,...rel.filtros.map((_,i)=>2+i),lMatTit].map(r=>({s:{r,c:0},e:{r,c:nCols-1}}));
+  celula(ws,0,0).s=estilo({sz:16,bold:true,cor:'B42318',semBorda:true});
+  celula(ws,1,0).s=estilo({cor:'667085',semBorda:true});
+  rel.filtros.forEach((_,i)=>{celula(ws,2+i,0).s=estilo({semBorda:true});});
+  [0,1].forEach(c=>{celula(ws,lIndic,c).s=estilo(CAB);});
+  rel.indicadores.forEach((_,i)=>{celula(ws,lIndic+1+i,0).s=estilo({});celula(ws,lIndic+1+i,1).s=estilo({bold:true,h:'center'});});
+  celula(ws,lMatTit,0).s=estilo({sz:12,bold:true,semBorda:true});
+  for(let c=0;c<nCols;c++)celula(ws,lMatCab,c).s=estilo(CAB);
+  rel.matriz.linhas.forEach((linha,i)=>{
+    const total=i===rel.matriz.linhas.length-1;
+    for(let c=0;c<nCols;c++)celula(ws,lMatCab+1+i,c).s=estilo({bold:total||c===0||c===nCols-1,h:c?'center':'left',fundo:total?'F2F4F7':undefined});
+  });
+  ws['!cols']=[{wch:30},...rel.matriz.colunas.slice(1).map(()=>({wch:16}))];
+  ws['!rows']=[{hpt:26}];
+  X.utils.book_append_sheet(wb,ws,'Resumo');
+
+  // ---- Abas de dados ----
+  const aba=(titulo,t)=>{
+    const linhas=t.linhas.map(l=>l.map(v=>v==null?'':v));
+    const w=X.utils.aoa_to_sheet([t.colunas,...linhas]);
+    t.colunas.forEach((_,c)=>{celula(w,0,c).s=estilo(CAB);});
+    linhas.forEach((l,r)=>l.forEach((v,c)=>{
+      const cel=celula(w,r+1,c);
+      const fmt=cel.t==='n'?(t.dataHora.includes(c)?'dd/mm/yyyy hh:mm':t.datas.includes(c)?'dd/mm/yyyy':undefined):undefined;
+      if(fmt)cel.z=fmt;
+      const status=c===t.colStatus;
+      cel.s=estilo({fmt,wrap:t.longas.includes(c),bold:status,h:status||cel.t==='n'?'center':'left',
+        fundo:status?(corStatus[v]||undefined):(r%2?'F9FAFB':undefined)});
+    }));
+    w['!cols']=t.colunas.map((c,i)=>({wch:t.longas.includes(i)?44:Math.min(40,Math.max(11,Math.ceil(c.length*0.8)+2,
+      ...linhas.slice(0,300).map(l=>(t.dataHora.includes(i)?16:t.datas.includes(i)?11:String(l[i]??'').length)+2)))}));
+    w['!rows']=[{hpt:32}];
+    w['!autofilter']={ref:X.utils.encode_range({s:{r:0,c:0},e:{r:linhas.length,c:t.colunas.length-1}})};
+    X.utils.book_append_sheet(wb,w,titulo);
+  };
+  aba('Demandas',rel.demandas);
+  aba('Itens',rel.itens);
+  X.writeFile(wb,nome+'.xlsx');
+}
+function PaginaRelatorioManutencao({podeVerFicha}){
+  const toast=useToast();
+  const vazio={base:'entrada',inicio:'',fim:'',status:[],tipo:'',busca:''};
+  const [filtros,setFiltros]=useState(vazio);
+  const [dados,setDados]=useState(null);
+  const [carregando,setCarregando]=useState(false);
+  const [exportando,setExportando]=useState(false);
+  const [erro,setErro]=useState('');
+  const [popup,setPopup]=useState(null);
+  const [detalhe,setDetalhe]=useState(null);
+  async function carregar(){
+    setCarregando(true);setErro('');
+    try{
+      const [rd,rr]=await Promise.all([sb.rpc('mc_dashboard_manutencao',{p_inicio:null,p_fim:null}),
+        sb.from('rotas_equipamentos').select('codigo,nome,data_rota')]);
+      if(rd.error)throw rd.error;
+      const rotas={};(rr.data||[]).forEach(r=>{if(r&&r.codigo)rotas[r.codigo]=r;});
+      setDados({demandas:rd.data?.demandas||[],rotas,carregadoEm:new Date()});
+    }catch(e){setErro(e.message||String(e));}
+    finally{setCarregando(false);}
+  }
+  useEffect(()=>{carregar();},[]);
+  const agora=new Date();
+  const hoje=[agora.getFullYear(),String(agora.getMonth()+1).padStart(2,'0'),String(agora.getDate()).padStart(2,'0')].join('-');
+  const num=(v,casas=0)=>Number(v||0).toLocaleString('pt-BR',{minimumFractionDigits:casas,maximumFractionDigits:casas});
+  const periodoInvalido=!!(filtros.inicio&&filtros.fim&&filtros.fim<filtros.inicio);
+  const temPeriodo=!periodoInvalido&&!!(filtros.inicio||filtros.fim);
+  const noPeriodo=dt=>!!dt&&(!filtros.inicio||dt>=filtros.inicio)&&(!filtros.fim||dt<=filtros.fim);
+  const busca=filtros.busca.trim().toLowerCase();
+  const todas=(dados?.demandas||[]).map(d=>linhaRelatorioManutencao(d,dados.rotas,hoje));
+  const linhas=todas.filter(l=>{
+    if(filtros.status.length&&!filtros.status.includes(l.d.status))return false;
+    if(filtros.tipo&&l.d.tipo!==filtros.tipo)return false;
+    if(temPeriodo){
+      if(filtros.base==='entrada'&&!noPeriodo(l.entrada))return false;
+      if(filtros.base==='conclusao'&&!noPeriodo(l.conclusao))return false;
+      if(filtros.base==='rota'&&!l.datasRota.some(noPeriodo))return false;
+    }
+    if(busca&&![l.d.codigo,l.d.cliente_codigo,l.d.cliente,l.d.nome_fantasia,l.d.cidade,l.rota,l.d.itens].some(v=>String(v||'').toLowerCase().includes(busca)))return false;
+    return true;
+  });
+  // Primeiro o que falta programar (mais antigo antes), depois o programado (pela data) e por fim o concluído (mais recente antes).
+  const peso={a_programar:0,programado:1,feito:2};
+  linhas.sort((a,b)=>peso[a.faixa]-peso[b.faixa]||(a.faixa==='feito'?b.conclusao.localeCompare(a.conclusao)
+    :a.faixa==='programado'?(a.dataRota||'9999').localeCompare(b.dataRota||'9999'):a.entrada.localeCompare(b.entrada)));
+  const feitas=linhas.filter(l=>l.faixa==='feito'),programadas=linhas.filter(l=>l.faixa==='programado'),
+    aProgramar=linhas.filter(l=>l.faixa==='a_programar'),vencidas=linhas.filter(l=>l.vencida);
+  const somaEquip=lista=>lista.reduce((a,l)=>a+(Number(l.d.equipamentos)||0),0);
+  const COLS_POPUP=['Código','Tipo','Cliente','Cidade','Itens','Situação','Entrada','Programação','Rota','Dias'];
+  const linhaPopup=l=>[l.d.codigo||'—',l.tipoNome,l.clienteNome,l.cidadeUf||'—',l.d.itens||'—',l.statusNome,relManutDataBr(l.entrada)||'—',
+    l.programacao,l.rota||'—',l.concluida?(l.d.dias==null?'—':num(l.d.dias,1)):(l.diasAberto==null?'—':num(l.diasAberto)+' em aberto')];
+  const abrir=(titulo,lista)=>setPopup({titulo,sub:lista.length+' demanda(s) · '+num(somaEquip(lista))+' equipamento(s)',
+    nota:'Clique em uma linha para abrir o detalhe da demanda.',aoClicarLinha:i=>setDetalhe(lista[i].d),colunas:COLS_POPUP,linhas:lista.map(linhaPopup)});
+  const matriz=[...TIPOS_DASH_MANUTENCAO,['','Total']].map(([id,nome])=>{
+    const doTipo=id?linhas.filter(l=>l.d.tipo===id):linhas;
+    return {id,nome,total:doTipo,celulas:STATUS_REL_MANUTENCAO.map(s=>doTipo.filter(l=>l.d.status===s[0]))};
+  });
+  const txtPeriodo=temPeriodo?(BASES_DATA_REL_MANUTENCAO.find(b=>b[0]===filtros.base)[1]+' de '+(relManutDataBr(filtros.inicio)||'início')+' até '+(relManutDataBr(filtros.fim)||'hoje')):'Todo o período';
+  const txtStatus=filtros.status.length?STATUS_REL_MANUTENCAO.filter(s=>filtros.status.includes(s[0])).map(s=>s[1]).join(', '):'Todas';
+  const txtTipo=filtros.tipo?(TIPOS_DASH_MANUTENCAO.find(t=>t[0]===filtros.tipo)||[])[1]:'Todos';
+  const indicadores=[['Demandas',linhas.length],['Concluídas',feitas.length],['Programadas (em rota)',programadas.length],['A programar',aProgramar.length],
+    ['Programação com data vencida',vencidas.length],['Equipamentos (sem esteiras/assadeiras)',somaEquip(linhas)]];
+  async function exportar(){
+    if(exportando)return;
+    if(!linhas.length)return toast('Nenhuma demanda encontrada com esses filtros.','error');
+    setExportando(true);
+    try{
+      const X=(await carregarXlsxComEstilo())||window.XLSX;
+      if(!X)throw Error('Biblioteca de Excel indisponível.');
+      const demandas={colunas:['Código','Tipo','Situação','Programação','Cód. cliente','Cliente','Nome fantasia','Cidade','UF','Vendedor','Solicitante',
+          'Itens','Equipamentos','Esteiras/assadeiras','Novo / Usado','Motivo','Descrição','Aberta em','Entrada na Manutenção','Rota','Data da rota',
+          'Data programada no Alvo','Concluída em','Dias de atendimento','Dias em aberto','Entregas parciais','Observação da conclusão'],
+        linhas:linhas.map(l=>{const d=l.d;return [d.codigo,l.tipoNome,l.statusNome,l.programacao,d.cliente_codigo,d.cliente,d.nome_fantasia,d.cidade,d.estado,d.vendedor,d.solicitante,
+          d.itens,Number(d.equipamentos)||0,Number(d.acessorios)||0,d.condicao,d.motivo,d.descricao,serialExcelRelatorio(d.aberta_em),serialExcelRelatorio(d.entrada_em),
+          l.rota,relManutSerialDia(l.dataRota),relManutSerialDia(l.dataAlvo),serialExcelRelatorio(d.concluida_em),d.dias==null?'':Number(d.dias),l.diasAberto,l.partes,l.obs];}),
+        colStatus:2,dataHora:[17,18,22],datas:[20,21],longas:[11,15,16,26]};
+      const itens={colunas:['Código','Tipo','Situação','Cód. cliente','Cliente','Cidade/UF','Movimento','Item','Quantidade','Patrimônio','Conta como','Rota','Data da rota','Concluída em'],
+        linhas:linhas.flatMap(l=>(Array.isArray(l.d.itens_lista)?l.d.itens_lista:[]).map(it=>[l.d.codigo,l.tipoNome,l.statusNome,l.d.cliente_codigo,l.d.cliente,l.cidadeUf,
+          l.d.tipo==='retirada'?'Retirar':it.movimento==='coletar'?'Coletar':l.d.tipo==='troca'?'Entregar':'Enviar',it.equipamento,
+          it.quantidade==null?'':Number(it.quantidade),it.patrimonio,it.movimento==='coletar'?'Coleta (não soma)':it.acessorio?'Esteira/assadeira':'Equipamento',
+          l.rota,relManutSerialDia(l.dataRota),serialExcelRelatorio(l.d.concluida_em)])),
+        colStatus:2,dataHora:[13],datas:[12],longas:[]};
+      exportarRelatorioManutencaoXlsx(X,'grespan_manutencao_'+(filtros.inicio||'inicio')+'_a_'+(filtros.fim||hoje),{
+        titulo:'Relatório Geral da Manutenção — Grespan',geradoEm:'Gerado em '+new Date().toLocaleString('pt-BR'),
+        filtros:['Período: '+txtPeriodo,'Situação: '+txtStatus,'Tipo: '+txtTipo+(busca?' · Busca: '+filtros.busca.trim():'')],
+        indicadores,
+        matriz:{colunas:['Tipo',...STATUS_REL_MANUTENCAO.map(s=>s[1]),'Total'],linhas:matriz.map(m=>[m.nome,...m.celulas.map(c=>c.length),m.total.length])},
+        demandas,itens});
+      toast(X===window.XLSX?'Arquivo Excel gerado sem as cores (a formatação não carregou; verifique a conexão).':'Arquivo Excel gerado.','success');
+    }catch(e){toast(e.message||String(e),'error');}
+    finally{setExportando(false);}
+  }
+  const alternar=id=>setFiltros(f=>({...f,status:f.status.includes(id)?f.status.filter(s=>s!==id):[...f.status,id]}));
+  const chip=(rotulo,ativo,aoClicar,chave)=>h('button',{key:chave||rotulo,type:'button',className:'btn btn-sm '+(ativo?'btn-primary':'btn-secondary'),'aria-pressed':ativo,onClick:aoClicar},rotulo);
+  const abertos=STATUS_REL_MANUTENCAO.map(s=>s[0]).filter(s=>s!=='concluida');
+  const soAbertos=filtros.status.length===abertos.length&&abertos.every(s=>filtros.status.includes(s));
+  const cartao=(rotulo,valor,sub,lista,cor)=>h('div',{key:rotulo,className:'kpi-card kpi-clicavel',role:'button',tabIndex:0,title:'Clique para ver as demandas',
+    onClick:()=>abrir(rotulo,lista),onKeyDown:e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();abrir(rotulo,lista);}}},
+    h('div',{style:{fontSize:12,color:'var(--text-muted)'}},rotulo),
+    h('div',{style:{fontSize:28,fontWeight:800,lineHeight:1.15,color:cor||'inherit'}},num(valor)),
+    h('div',{style:{fontSize:12,color:'var(--text-muted)'}},sub));
+  const numero=(lista,titulo,forte)=>lista.length
+    ?h('button',{type:'button',title:'Clique para ver as demandas',onClick:()=>abrir(titulo,lista),
+        style:{background:'none',border:0,padding:'2px 8px',cursor:'pointer',font:'inherit',fontWeight:forte?800:700,color:'var(--accent)',textDecoration:'underline'}},num(lista.length))
+    :h('span',{style:{color:'var(--text-muted)'}},'—');
+  const badge=l=>h('span',{className:'badge '+((STATUS_REL_MANUTENCAO.find(s=>s[0]===l.d.status)||[])[2]||'badge-gray')},l.statusNome);
+  const visiveis=linhas.slice(0,300);
+  return h('div',null,
+    popup&&h(PopupKpi,{popup,onClose:()=>setPopup(null)}),
+    detalhe&&h(DetalheDemandaManutencao,{demanda:detalhe,podeVerFicha,onClose:()=>setDetalhe(null)}),
+    h('div',{className:'page-head'},
+      h('div',null,h('div',{className:'page-title'},'Relatório Geral da Manutenção'),
+        h('div',{className:'page-sub'},'O que já foi feito, o que está programado e o que ainda falta programar, com as datas de cada demanda.')),
+      h('div',{style:{display:'flex',gap:8,flexWrap:'wrap'}},
+        h('button',{className:'btn btn-secondary',disabled:carregando,onClick:carregar},carregando?'Carregando…':'Atualizar dados'),
+        h('button',{className:'btn btn-primary',disabled:!dados||exportando,onClick:exportar},exportando?'Gerando…':'↓ Exportar Excel'))),
+    h('div',{className:'card',style:{marginBottom:14}},
+      h('div',{style:{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(min(100%,190px),1fr))',gap:12,alignItems:'end'}},
+        h(Campo,{label:'Data considerada'},h('select',{className:'form-select',value:filtros.base,onChange:e=>setFiltros(f=>({...f,base:e.target.value}))},
+          BASES_DATA_REL_MANUTENCAO.map(([id,nome])=>h('option',{key:id,value:id},nome)))),
+        h(Campo,{label:'De'},h('input',{type:'date',className:'form-input',value:filtros.inicio,max:filtros.fim||undefined,onChange:e=>setFiltros(f=>({...f,inicio:e.target.value}))})),
+        h(Campo,{label:'Até'},h('input',{type:'date',className:'form-input',value:filtros.fim,min:filtros.inicio||undefined,onChange:e=>setFiltros(f=>({...f,fim:e.target.value}))})),
+        h(Campo,{label:'Tipo'},h('select',{className:'form-select',value:filtros.tipo,onChange:e=>setFiltros(f=>({...f,tipo:e.target.value}))},
+          h('option',{value:''},'Todos'),TIPOS_DASH_MANUTENCAO.map(([id,nome])=>h('option',{key:id,value:id},nome)))),
+        h(Campo,{label:'Buscar'},h('input',{className:'form-input',placeholder:'Cliente, código, cidade, rota ou item',value:filtros.busca,onChange:e=>setFiltros(f=>({...f,busca:e.target.value}))}))),
+      h('div',{style:{margin:'12px 0 6px',fontSize:12,fontWeight:600,color:'var(--text-muted)'}},'Situação'),
+      h('div',{style:{display:'flex',gap:6,flexWrap:'wrap'}},
+        chip('Todas',!filtros.status.length,()=>setFiltros(f=>({...f,status:[]}))),
+        chip('Em aberto',soAbertos,()=>setFiltros(f=>({...f,status:soAbertos?[]:abertos}))),
+        h('span',{style:{width:1,background:'var(--border)',margin:'0 4px'}}),
+        STATUS_REL_MANUTENCAO.map(s=>chip(s[1],filtros.status.includes(s[0]),()=>alternar(s[0]),s[0])),
+        h('button',{type:'button',className:'btn btn-secondary btn-sm',style:{marginLeft:'auto'},onClick:()=>setFiltros(vazio)},'Limpar filtros')),
+      periodoInvalido&&h('div',{role:'alert',style:{marginTop:10,color:'var(--danger)',fontSize:13}},'A data final não pode ser anterior à data inicial. O período não foi aplicado.'),
+      h('div',{className:'page-sub',style:{marginTop:10}},'Os filtros valem na hora, na tela e no Excel. A data da rota é a de Entregas e Rotas. Em "Conclusão" e "Data da rota", só entram as demandas que têm essa data.')),
+    erro&&h('div',{className:'card',role:'alert',style:{marginBottom:14,borderColor:'var(--danger)',color:'var(--danger)'}},'Não foi possível carregar o relatório: '+erro),
+    dados===null&&!erro?h(Carregando,null):dados!==null&&h('div',null,
+      h('div',{className:'kpi-grid',style:{gridTemplateColumns:'repeat(auto-fit,minmax(170px,1fr))'}},
+        cartao('Demandas',linhas.length,num(somaEquip(linhas))+' equipamento(s)',linhas),
+        cartao('Concluídas',feitas.length,linhas.length?num(feitas.length/linhas.length*100)+'% do total':'—',feitas,'var(--success)'),
+        cartao('Programadas',programadas.length,'já em rota',programadas,'#2563eb'),
+        cartao('A programar',aProgramar.length,'pendentes ou aguardando rota',aProgramar,'var(--warning)'),
+        cartao('Data vencida',vencidas.length,'rota com data passada e não concluída',vencidas,vencidas.length?'var(--danger)':undefined)),
+      h('div',{className:'card',style:{marginTop:14}},
+        h('div',{className:'section-title'},'Demandas por tipo e situação'),
+        h('div',{className:'page-sub',style:{marginBottom:10}},'Clique em um número para ver as demandas e, depois, em uma linha para abrir o detalhe.'),
+        h('div',{style:{overflowX:'auto'}},h('table',{className:'data-table'},
+          h('thead',null,h('tr',null,['Tipo',...STATUS_REL_MANUTENCAO.map(s=>s[1]),'Total'].map((c,i)=>h('th',{key:c,style:i?{textAlign:'center'}:null},c)))),
+          h('tbody',null,matriz.map(m=>h('tr',{key:m.nome},h('td',null,h('b',null,m.nome)),
+            m.celulas.map((lista,i)=>h('td',{key:i,style:{textAlign:'center'}},numero(lista,m.nome+' — '+STATUS_REL_MANUTENCAO[i][1],!m.id))),
+            h('td',{style:{textAlign:'center'}},numero(m.total,m.id?'Todas — '+m.nome:'Todas as demandas',true)))))))),
+      h('div',{className:'card',style:{marginTop:14}},
+        h('div',{className:'section-title'},'Demandas ('+num(linhas.length)+')'),
+        h('div',{className:'page-sub',style:{marginBottom:10}},'Ordem: primeiro o que falta programar (mais antigo antes), depois o programado (pela data da rota) e por fim o concluído. Clique em uma linha para abrir o detalhe.'),
+        !linhas.length?h('div',{className:'empty-state'},'Nenhuma demanda encontrada com esses filtros.')
+        :h('div',{className:'table-wrap',style:{overflow:'auto',maxHeight:520}},h('table',{className:'data-table'},
+          h('thead',null,h('tr',null,['Código','Tipo','Cliente','Cidade','Itens','Situação','Entrada','Programação','Rota','Conclusão','Dias'].map(c=>h('th',{key:c},c)))),
+          h('tbody',null,visiveis.map((l,i)=>h('tr',{key:i,className:'linha-clicavel',tabIndex:0,title:'Clique para abrir o detalhe',
+            onClick:()=>setDetalhe(l.d),onKeyDown:e=>{if(e.key==='Enter')setDetalhe(l.d);}},
+            h('td',{className:'mono'},l.d.codigo||'—'),h('td',null,l.tipoNome),
+            h('td',{style:{minWidth:200,whiteSpace:'normal'}},l.clienteNome),h('td',null,l.cidadeUf||'—'),
+            h('td',{style:{minWidth:200,whiteSpace:'normal'}},l.d.itens||'—'),h('td',null,badge(l)),
+            h('td',{className:'mono'},relManutDataBr(l.entrada)||'—'),
+            h('td',{style:l.vencida?{color:'var(--danger)',fontWeight:600}:null},l.concluida?'—':l.programacao),
+            h('td',{className:'mono'},l.rota||'—'),h('td',{className:'mono'},relManutDataBr(l.conclusao)||'—'),
+            h('td',null,l.concluida?(l.d.dias==null?'—':num(l.d.dias,1)):(l.diasAberto==null?'—':num(l.diasAberto)+' em aberto'))))))),
+        linhas.length>visiveis.length&&h('div',{className:'page-sub',style:{marginTop:8}},'Mostrando '+visiveis.length+' de '+linhas.length+' demandas. O Excel traz todas.'))));
+}
+
 // Confirmação administrativa com campo de senha mascarado.
 // A senha existe somente em memória durante a confirmação.
 function solicitarSenhaAdministrador(nomeUsuario) {
@@ -16906,6 +17189,7 @@ function App() {
   else if (paginaAtual === 'previsao_vendas') conteudo = h(PaginaPrevisaoVendas, { profile });
   else if (paginaAtual === 'entregas_equipamentos') conteudo=h(PaginaEntregasEquipamentos,{profile});
   else if (paginaAtual === 'dashboard_manutencao') conteudo=h(PaginaDashboardManutencao,{podeVerFicha:['admin','diretoria'].includes(profile.papel)});
+  else if (paginaAtual === 'relatorio_manutencao') conteudo=['manutencao','diretoria','admin'].includes(profile.papel)?h(PaginaRelatorioManutencao,{podeVerFicha:['admin','diretoria'].includes(profile.papel)}):h('div',{className:'card'},'Acesso restrito à Manutenção.');
   else if (paginaAtual === 'cadastro_caminhoes') conteudo=h(PaginaCadastroCaminhoes);
   else if (paginaAtual === 'motorista_rotas') conteudo=h(PaginaRotasMotorista);
   else if (paginaAtual === 'logistica_equipamentos') conteudo=h(PaginaExecucaoEquipamentos,{setor:'logistica'});
