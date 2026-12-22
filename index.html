@@ -653,7 +653,9 @@ const MODULOS = {
   motorista_manutencao: {label:'Motorista (Manutenção)',icon:'⌖',descricao:'Rotas e paradas do caminhão vinculado ao motorista.'},
   logistica: {label:'Logística',icon:'⌖',descricao:'Triagem das fichas e vinculação de clientes às rotas comerciais.'},
   visita_tecnica: { label:'Visita Técnica', icon:'▦', descricao:'Agenda semanal, visitas aos clientes, check-in, checkout e controle de qualidade.' },
-  administracao: { label:'Administração', icon:'⚙', descricao:'Usuários, hierarquia comercial, módulos, carteiras e importações.' }
+  administracao: { label:'Administração', icon:'⚙', descricao:'Usuários, hierarquia comercial, módulos, carteiras e importações.' },
+  // Fase de testes: aparece somente para o Administrador (ver carregarSessao e menuForModulo).
+  gestao_patrimonial: { label:'Gestão Patrimonial', icon:'▣', descricao:'Inventário de equipamentos em comodato por cliente: saldo, contagem em campo e divergências.' }
 };
 const PAPEIS_EQUIPE_VISITA_TECNICA=['supervisor_tec_panificacao','lider_tec_panificacao','tec_panificacao'];
 const podeConsultarClientesVisita=(papel,papelReal=papel)=>
@@ -662,9 +664,13 @@ const podeConsultarClientesVisita=(papel,papelReal=papel)=>
 function menuForModulo(modulo, papel, papelReal=papel) {
   if (modulo === 'logistica') return [{id:'logistica_fichas',label:'Fichas e Rotas',icon:'⌖'},{id:'logistica_equipamentos',label:'Entregas de Equipamentos',icon:'▤'}];
   if (modulo === 'motorista_manutencao') return [{id:'motorista_rotas',label:'Minhas Rotas',icon:'⌖'}];
+  if (modulo === 'gestao_patrimonial') return papel==='admin'&&papelReal==='admin'?[
+    {id:'gp_inventario',label:'Inventário por Cliente',icon:'▣'},{id:'gp_contagem',label:'Contagem de Equipamentos',icon:'✓'}]:[];
   if (modulo === 'visita_tecnica') return [
     {id:'visitas_tecnicas',label:'Agenda Técnica',icon:'▦'},
     ...(podeConsultarClientesVisita(papel,papelReal)?[{id:'clientes_visita_tecnica',label:'Clientes',icon:'☺'}]:[]),
+    // Contagem de equipamentos (Gestão Patrimonial): por enquanto só o Administrador.
+    ...(papel==='admin'&&papelReal==='admin'?[{id:'gp_contagem',label:'Contagem de Equipamentos',icon:'✓'}]:[]),
     {id:'relatorios_visitas',label:'Relatórios',icon:'▤'}
   ];
   if (modulo === 'vendas') {
@@ -11727,6 +11733,7 @@ function PaginaVisitasTecnicas({ profile, visao }) {
   const [visitaAberta,setVisitaAberta]=useState(null);
   const [fechamento,setFechamento]=useState(null);
   const [fotosFechamento,setFotosFechamento]=useState([]);
+  const [contagemVisita,setContagemVisita]=useState(null);
   const assinaturaCanvas=React.useRef(null);
   const assinaturaDesenhando=React.useRef(false);
   const assinaturaMarcada=React.useRef(false);
@@ -12774,8 +12781,10 @@ function PaginaVisitasTecnicas({ profile, visao }) {
             className:'btn btn-secondary',disabled:salvando,onClick:()=>registrarAdministrativo(visitaAberta,'checkout')},'Checkout administrativo'),
           podeEditarVisita(visitaAberta)&&h('button',{className:'btn btn-primary',onClick:()=>abrirEdicaoVisita(visitaAberta)},'Editar visita'),
           visitaAberta.status==='agendada'&&visitaAberta.tecnico_id===profile.id&&!emPreview&&h('button',{className:'btn btn-primary',disabled:salvando,onClick:async()=>{await registrar(visitaAberta,'checkin');setVisitaAberta(null);}},'Fazer check-in'),
+          gpLiberado(profile.papel)&&!emPreview&&visitaAberta.status==='em_andamento'&&visitaAberta.cliente_id&&h('button',{className:'btn btn-secondary',onClick:()=>setContagemVisita(visitaAberta)},'Contar equipamentos'),
           visitaAberta.status==='em_andamento'&&visitaAberta.tecnico_id===profile.id&&!emPreview&&h('button',{className:'btn btn-primary',onClick:()=>abrirFechamento(visitaAberta)},'Check-out e fechar chamado'),
           visitaAberta.status==='concluida'&&h('button',{className:'btn btn-secondary',onClick:()=>pdfVisita(visitaAberta)},'PDF da visita')))),
+    contagemVisita&&h(ModalContagemEquipamentos,{cliente:{id:contagemVisita.cliente_id,...(contagemVisita.clientes||{})},visitaId:contagemVisita.id,onClose:()=>setContagemVisita(null)}),
     fechamento&&h(Modal,{titulo:'Fechamento do atendimento · GRESPAN',largo:true,onClose:()=>{if(!salvando)setFechamento(null);},acoes:[
       h('button',{className:'btn btn-secondary',disabled:salvando,onClick:()=>setFechamento(null)},'Cancelar'),
       h('button',{className:'btn btn-primary',disabled:salvando||!assinaturaValida,onClick:salvarFechamento},salvando?'Salvando...':'Salvar relatório e registrar check-out')]},
@@ -15594,6 +15603,341 @@ function PaginaCadastroItens({ profile }) {
               h('textarea', { className: 'form-textarea', rows: 2, 'aria-label': 'Motivo do bloqueio', maxLength: 300, value: motivo, onChange: e => setMotivo(e.target.value) })))));
 }
 
+// ===================== Gestão Patrimonial (Comodatos) =====================
+// Fase de testes: módulo, importação e contagem aparecem somente para o Administrador.
+const gpLiberado=(papel,papelReal=papel)=>papel==='admin'&&papelReal==='admin';
+const GP_SITUACAO={nao_contado:['Não contado','badge-gray'],confere:['Confere','badge-green'],divergente:['Divergente','badge-red']};
+const gpDataHora=v=>v?new Date(v).toLocaleString('pt-BR',{day:'2-digit',month:'2-digit',year:'2-digit',hour:'2-digit',minute:'2-digit'}):'—';
+const gpNomeCliente=c=>(c.codigo_totvs?c.codigo_totvs+' — ':'')+(c.razao_social||'')+(c.nome_fantasia?' · '+c.nome_fantasia:'');
+
+// Reduz a foto no aparelho antes de enviar (mesmo padrão das fotos do check-out).
+async function gpReduzirFoto(arquivo){
+  const url=URL.createObjectURL(arquivo);
+  try{
+    const imagem=new Image();imagem.src=url;
+    try{await imagem.decode();}catch{throw Error('Não foi possível abrir a foto '+arquivo.name+'. Selecione a imagem novamente.');}
+    const canvas=document.createElement('canvas');
+    let escala=Math.min(1,1280/Math.max(imagem.naturalWidth,imagem.naturalHeight));
+    for(const q of [0.78,0.6,0.58,0.5]){
+      canvas.width=Math.max(1,Math.round(imagem.naturalWidth*escala));
+      canvas.height=Math.max(1,Math.round(imagem.naturalHeight*escala));
+      const ctx=canvas.getContext('2d',{alpha:false});
+      ctx.fillStyle='#fff';ctx.fillRect(0,0,canvas.width,canvas.height);ctx.drawImage(imagem,0,0,canvas.width,canvas.height);
+      const dados=canvas.toDataURL('image/jpeg',q);
+      if(dados.startsWith('data:image/jpeg;base64,')&&dados.length<=350000)return dados;
+      if(q<=0.6)escala*=0.65;
+    }
+    throw Error('Não foi possível reduzir a foto '+arquivo.name+'. Selecione uma versão menor.');
+  }finally{URL.revokeObjectURL(url);}
+}
+
+// Contagem de equipamentos de um cliente, com foto de cada equipamento. Usada na visita técnica e avulsa.
+function ModalContagemEquipamentos({cliente,visitaId,onClose,onEnviada}){
+  const toast=useToast();
+  const [produtos,setProdutos]=useState(null);
+  const [itens,setItens]=useState([]);
+  const [semEquip,setSemEquip]=useState(false);
+  const [obs,setObs]=useState('');
+  const [envio,setEnvio]=useState(null); // {contagemId, ids, feitas, texto} — permite retomar o envio das fotos
+  const [ocupado,setOcupado]=useState(false);
+  const [gps,setGps]=useState(null);
+  const seq=React.useRef(1);
+  useEffect(()=>{
+    sb.rpc('gp_produtos_contagem').then(({data,error})=>{
+      if(error){toast('Não foi possível abrir a contagem: '+error.message,'error');onClose();return;}
+      setProdutos(data||[]);
+    });
+    if(navigator.geolocation)navigator.geolocation.getCurrentPosition(p=>setGps({lat:p.coords.latitude,lng:p.coords.longitude}),()=>{}, {enableHighAccuracy:true,timeout:15000,maximumAge:60000});
+  },[]);
+  const travado=ocupado||!!envio;
+  const prod=cod=>(produtos||[]).find(p=>p.codigo===cod);
+  const soQuantidade=it=>it.produto==='__outro'?comodatoSemPatrimonio({descricao:it.descricao}):!!(prod(it.produto)&&!prod(it.produto).controla_patrimonio);
+  const novo=()=>({k:seq.current++,produto:'',descricao:'',patrimonio:'',semPlaqueta:false,quantidade:'1',observacao:'',foto:null,lendo:false});
+  const muda=(k,campos)=>setItens(xs=>xs.map(x=>x.k===k?{...x,...campos}:x));
+  async function escolherFoto(k,entrada){
+    const arq=entrada.files&&entrada.files[0];entrada.value='';
+    if(!arq)return;
+    muda(k,{lendo:true});
+    try{muda(k,{foto:await gpReduzirFoto(arq),lendo:false});}
+    catch(e){muda(k,{lendo:false});toast(e.message,'error');}
+  }
+  function validar(){
+    if(semEquip)return itens.length?'Remova os equipamentos lançados ou desmarque "cliente sem equipamentos".':null;
+    if(!itens.length)return 'Lance pelo menos um equipamento ou marque que o cliente não tem equipamentos.';
+    const pats=new Set();
+    for(const [i,it] of itens.entries()){
+      const n='Linha '+(i+1)+': ';
+      if(!it.produto)return n+'escolha o equipamento.';
+      if(it.produto==='__outro'&&!it.descricao.trim())return n+'descreva o equipamento.';
+      const q=Number(String(it.quantidade).replace(',','.'));
+      if(!(q>0)||!/^\d+([.,]\d+)?$/.test(String(it.quantidade).trim()))return n+'quantidade inválida.';
+      const pat=it.patrimonio.trim().toUpperCase();
+      if(!soQuantidade(it)){
+        if(!pat&&!it.semPlaqueta)return n+'informe o patrimônio ou marque "sem plaqueta / ilegível".';
+        if(pat&&q!==1)return n+'com patrimônio a quantidade é 1 (lance uma linha por equipamento).';
+      }
+      if(pat){if(pats.has(pat))return n+'patrimônio '+pat+' repetido.';pats.add(pat);}
+      if(!it.foto)return n+'falta a foto do equipamento.';
+    }
+    return null;
+  }
+  async function enviar(){
+    if(ocupado)return;
+    const erro=validar();if(erro)return toast(erro,'error');
+    setOcupado(true);
+    let e=envio;
+    try{
+      if(!e){
+        const linhas=itens.map(it=>{const so=soQuantidade(it);return {
+          produto_codigo:it.produto==='__outro'?null:it.produto,
+          descricao:it.produto==='__outro'?it.descricao.trim():(prod(it.produto)||{}).nome,
+          patrimonio:so?null:(it.patrimonio.trim()||null),sem_plaqueta:!so&&!it.patrimonio.trim()&&it.semPlaqueta,
+          quantidade:String(it.quantidade).trim().replace(',','.'),observacao:it.observacao.trim()||null};});
+        const {data,error}=await sb.rpc('gp_abrir_contagem',{p_cliente:cliente.id,p_visita:visitaId||null,p_itens:linhas,p_observacao:obs.trim()||null,
+          p_latitude:gps?gps.lat:null,p_longitude:gps?gps.lng:null,p_sem_equipamentos:semEquip});
+        if(error)throw error;
+        e={contagemId:data.contagem_id,ids:data.itens||[],feitas:0};setEnvio(e);
+      }
+      for(let i=e.feitas;i<e.ids.length;i++){
+        setEnvio({...e,texto:'Enviando foto '+(i+1)+' de '+e.ids.length+'…'});
+        const {error}=await sb.rpc('gp_anexar_foto_contagem',{p_item:e.ids[i],p_foto:itens[i].foto});
+        if(error)throw error;
+        e={...e,feitas:i+1};setEnvio(e);
+      }
+      setEnvio({...e,texto:'Concluindo…'});
+      const {error}=await sb.rpc('gp_concluir_contagem',{p_contagem:e.contagemId});
+      if(error)throw error;
+      toast('Contagem enviada · '+(semEquip?'cliente sem equipamentos':itens.length+' linha(s)')+'.','success');
+      onEnviada&&onEnviada();onClose();
+    }catch(err){
+      setEnvio(e?{...e,texto:null}:null);
+      toast((e?'O envio parou no meio. Toque em "Continuar envio": ':'Contagem não enviada: ')+(err.message||err),'error');
+    }finally{setOcupado(false);}
+  }
+  return h(Modal,{titulo:'Contagem de equipamentos',largo:true,sub:gpNomeCliente(cliente)+(visitaId?' · na visita técnica':' · contagem avulsa'),
+    onClose:()=>{if(ocupado)return;if(envio&&!confirm('O envio ainda não terminou. Sair mesmo assim? A contagem não será considerada.'))return;onClose();},
+    acoes:h(React.Fragment,null,
+      h('button',{className:'btn btn-secondary',disabled:ocupado,onClick:()=>{if(envio&&!confirm('O envio ainda não terminou. Sair mesmo assim? A contagem não será considerada.'))return;onClose();}},'Fechar'),
+      h('button',{className:'btn btn-success',disabled:ocupado||!produtos,onClick:enviar},ocupado?(envio&&envio.texto)||'Enviando…':envio?'Continuar envio':'Enviar contagem'))},
+    !produtos?h('p',null,'Carregando equipamentos…'):h(React.Fragment,null,
+      h('div',{className:'page-sub',style:{marginBottom:10}},'Lance o que está fisicamente no cliente. Equipamento com patrimônio: uma linha por unidade. Assadeira e esteira: só a quantidade. Cada linha precisa de uma foto.'),
+      !produtos.length&&h('div',{className:'page-sub',style:{marginBottom:10,color:'var(--danger)'}},'Nenhum equipamento na lista ainda (o saldo não foi importado). Use "Outro" e descreva o equipamento.'),
+      itens.map((it,i)=>{const so=soQuantidade(it);return h('div',{key:it.k,className:'card',style:{padding:12,marginBottom:10}},
+        h('div',{style:{display:'flex',justifyContent:'space-between',alignItems:'center',marginBottom:8}},
+          h('strong',{style:{fontSize:13}},'Equipamento '+(i+1)),
+          h('button',{className:'btn btn-secondary btn-sm',disabled:travado,onClick:()=>setItens(xs=>xs.filter(x=>x.k!==it.k))},'Remover')),
+        h('div',{style:{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(200px,1fr))',gap:10}},
+          h(Campo,{label:'Equipamento',obrigatorio:true},h('select',{className:'form-select','aria-label':'Equipamento '+(i+1),value:it.produto,disabled:travado,
+            onChange:e=>muda(it.k,{produto:e.target.value})},
+            h('option',{value:''},'Selecione…'),produtos.map(p=>h('option',{key:p.codigo,value:p.codigo},p.nome)),h('option',{value:'__outro'},'Outro (descrever)'))),
+          it.produto==='__outro'&&h(Campo,{label:'Descrição do equipamento',obrigatorio:true},h(Input,{'aria-label':'Descrição '+(i+1),value:it.descricao,disabled:travado,onChange:e=>muda(it.k,{descricao:e.target.value})})),
+          !so&&h(Campo,{label:'Patrimônio',obrigatorio:!it.semPlaqueta},h(Input,{'aria-label':'Patrimônio '+(i+1),value:it.patrimonio,disabled:travado||it.semPlaqueta,placeholder:it.semPlaqueta?'Sem plaqueta':'Número da plaqueta',
+            onChange:e=>muda(it.k,{patrimonio:e.target.value,quantidade:e.target.value.trim()?'1':it.quantidade})})),
+          h(Campo,{label:'Quantidade',obrigatorio:true},h(Input,{'aria-label':'Quantidade '+(i+1),inputMode:'decimal',value:it.quantidade,disabled:travado||(!so&&!!it.patrimonio.trim()),onChange:e=>muda(it.k,{quantidade:e.target.value})}))),
+        !so&&h('label',{style:{display:'flex',gap:6,alignItems:'center',fontSize:12,margin:'2px 0 8px'}},
+          h('input',{type:'checkbox','aria-label':'Sem plaqueta '+(i+1),checked:it.semPlaqueta,disabled:travado,onChange:e=>muda(it.k,{semPlaqueta:e.target.checked,patrimonio:e.target.checked?'':it.patrimonio})}),'Sem plaqueta / ilegível'),
+        h(Campo,{label:'Observação'},h(Input,{'aria-label':'Observação '+(i+1),value:it.observacao,disabled:travado,placeholder:'Opcional',onChange:e=>muda(it.k,{observacao:e.target.value})})),
+        h('div',{style:{display:'flex',gap:10,alignItems:'center',flexWrap:'wrap'}},
+          it.foto&&h('img',{src:it.foto,alt:'Foto do equipamento '+(i+1),style:{width:96,height:72,objectFit:'cover',borderRadius:6,border:'1px solid var(--border)'}}),
+          h('label',{className:'btn btn-secondary btn-sm',style:{cursor:travado?'not-allowed':'pointer',opacity:travado?.6:1}},
+            it.lendo?'Preparando…':it.foto?'Trocar foto':'Tirar / anexar foto *',
+            h('input',{type:'file',accept:'image/*',capture:'environment','aria-label':'Foto '+(i+1),style:{display:'none'},disabled:travado||it.lendo,onChange:e=>escolherFoto(it.k,e.target)})),
+          !it.foto&&h('span',{className:'page-sub'},'Foto obrigatória')));}),
+      h('div',{style:{display:'flex',gap:10,alignItems:'center',flexWrap:'wrap',marginBottom:10}},
+        h('button',{className:'btn btn-primary btn-sm',disabled:travado||semEquip,onClick:()=>setItens(xs=>[...xs,novo()])},'+ Adicionar equipamento'),
+        h('label',{style:{display:'flex',gap:6,alignItems:'center',fontSize:12}},
+          h('input',{type:'checkbox','aria-label':'Cliente sem equipamentos',checked:semEquip,disabled:travado||itens.length>0,onChange:e=>setSemEquip(e.target.checked)}),'Cliente sem equipamentos da Grespan')),
+      h(Campo,{label:'Observação geral'},h('textarea',{className:'form-input','aria-label':'Observação geral',rows:2,value:obs,disabled:travado,onChange:e=>setObs(e.target.value)})),
+      h('div',{className:'page-sub'},gps?'Localização registrada com a contagem.':'Localização não disponível neste aparelho (a contagem pode ser enviada assim mesmo).')));
+}
+
+// Contagem avulsa: busca o cliente e abre a contagem, sem depender de visita agendada.
+function PaginaContagemEquipamentos({profile}){
+  const toast=useToast();
+  const [busca,setBusca]=useState('');
+  const [lista,setLista]=useState(null);
+  const [buscando,setBuscando]=useState(false);
+  const [contando,setContando]=useState(null);
+  async function procurar(){
+    const t=busca.trim();
+    if(t.length<3)return toast('Digite pelo menos 3 caracteres (código, nome ou CNPJ).','error');
+    setBuscando(true);
+    const {data,error}=await sb.rpc('gp_buscar_clientes',{p_busca:t});
+    setBuscando(false);
+    if(error)return toast('Busca não realizada: '+error.message,'error');
+    setLista(data||[]);
+  }
+  return h('div',null,
+    h('div',{className:'page-header'},h('div',null,h('div',{className:'page-title'},'Contagem de Equipamentos'),
+      h('div',{className:'page-sub'},'Levantamento dos equipamentos que estão no cliente, com foto de cada um · fase de testes (somente Administrador)'))),
+    h('div',{className:'card',style:{marginBottom:14,display:'flex',gap:10,alignItems:'flex-end',flexWrap:'wrap'}},
+      h('div',{style:{flex:'1 1 260px'}},h(Campo,{label:'Cliente'},h(Input,{'aria-label':'Buscar cliente',placeholder:'Código, razão social, fantasia ou CNPJ',value:busca,
+        onChange:e=>setBusca(e.target.value),onKeyDown:e=>{if(e.key==='Enter')procurar();}}))),
+      h('button',{className:'btn btn-primary',style:{marginBottom:14},disabled:buscando,onClick:procurar},buscando?'Buscando…':'Buscar')),
+    lista&&(lista.length===0?h(Empty,{icon:'☺',texto:'Nenhum cliente encontrado.'}):
+      h('div',{className:'card'},h('div',{className:'table-wrap'},h('table',null,
+        h('thead',null,h('tr',null,['Cliente','Cidade','Última contagem',''].map((t,i)=>h('th',{key:i},t)))),
+        h('tbody',null,lista.map(c=>h('tr',{key:c.id},
+          h('td',null,gpNomeCliente(c)),h('td',null,[c.cidade,c.estado].filter(Boolean).join('/')||'—'),
+          h('td',null,c.ultima_contagem?gpDataHora(c.ultima_contagem):'Nunca contado'),
+          h('td',null,h('button',{className:'btn btn-success btn-sm',onClick:()=>setContando(c)},'Contar equipamentos'))))))))),
+    contando&&h(ModalContagemEquipamentos,{cliente:contando,visitaId:null,onClose:()=>setContando(null),onEnviada:procurar}));
+}
+
+// Painel do módulo: saldo importado x última contagem de cada cliente.
+function PaginaGestaoPatrimonial({profile}){
+  const toast=useToast();
+  const [dados,setDados]=useState(null);
+  const [filtro,setFiltro]=useState('todos');
+  const [busca,setBusca]=useState('');
+  const [detalhe,setDetalhe]=useState(null);
+  const [foto,setFoto]=useState(null);
+  const [contando,setContando]=useState(null);
+  async function carregar(){
+    const {data,error}=await sb.rpc('gp_painel');
+    if(error){toast('Painel indisponível: '+error.message,'error');setDados({clientes:[],ultima_carga:null});return;}
+    setDados(data||{clientes:[]});
+  }
+  useEffect(()=>{carregar();},[]);
+  async function abrir(c){
+    setDetalhe({carregando:true,cliente:c});
+    const {data,error}=await sb.rpc('gp_cliente',{p_cliente:c.id});
+    if(error){setDetalhe(null);return toast('Não foi possível abrir o cliente: '+error.message,'error');}
+    setDetalhe(data);
+  }
+  async function verFoto(it){
+    setFoto({titulo:it.descricao+(it.patrimonio?' · '+it.patrimonio:''),dados:null});
+    const {data,error}=await sb.rpc('gp_foto_item',{p_item:it.id});
+    if(error||!data){setFoto(null);return toast('Foto indisponível'+(error?': '+error.message:'.'),'error');}
+    setFoto(f=>f?{...f,dados:data}:f);
+  }
+  if(!dados)return h(Carregando,null);
+  const todos=dados.clientes||[];
+  const n=s=>todos.filter(c=>c.situacao===s).length;
+  const t=busca.trim().toLowerCase();
+  const lista=todos.filter(c=>(filtro==='todos'||c.situacao===filtro)&&(!t||[c.codigo_totvs,c.razao_social,c.nome_fantasia,c.cidade].some(v=>String(v||'').toLowerCase().includes(t))));
+  const cartoes=[['todos','Clientes no inventário',todos.length],['nao_contado','Não contados',n('nao_contado')],['confere','Conferem',n('confere')],['divergente','Divergentes',n('divergente')]];
+  function exportar(){
+    downloadXlsx('gestao_patrimonial_'+new Date().toISOString().slice(0,10),
+      ['Código','Razão social','Fantasia','Cidade','UF','Saldo importado','Contado','Diferença','Situação','Produtos divergentes','Patrimônios faltando','Patrimônios sobrando','Última contagem','Contado por'],
+      lista.map(c=>[c.codigo_totvs||'',c.razao_social||'',c.nome_fantasia||'',c.cidade||'',c.estado||'',Number(c.saldo),Number(c.contado),c.contagem_id?Number(c.contado)-Number(c.saldo):'',
+        GP_SITUACAO[c.situacao][0],c.produtos_divergentes,c.pat_faltando,c.pat_sobrando,c.enviado_em?gpDataHora(c.enviado_em):'',c.contado_por||'']));
+  }
+  const tabela=(cab,linhas)=>h('div',{className:'table-wrap'},h('table',null,h('thead',null,h('tr',null,cab.map((x,i)=>h('th',{key:i},x)))),h('tbody',null,linhas)));
+  const d=detalhe&&!detalhe.carregando?detalhe:null;
+  return h('div',null,
+    h('div',{className:'page-header'},h('div',null,h('div',{className:'page-title'},'Gestão Patrimonial'),
+      h('div',{className:'page-sub'},'Inventário de equipamentos em comodato por cliente · saldo importado x contagem em campo · fase de testes (somente Administrador)')),
+      h('button',{className:'btn btn-secondary',disabled:!lista.length,onClick:exportar},'↓ Exportar Excel')),
+    h('div',{className:'page-sub',style:{marginBottom:12}},dados.ultima_carga
+      ?'Último saldo importado em '+gpDataHora(dados.ultima_carga.criado_em)+(dados.ultima_carga.por?' por '+dados.ultima_carga.por:'')+' · '+dados.ultima_carga.linhas+' linha(s), '+dados.ultima_carga.clientes+' cliente(s).'
+      :'Nenhum saldo importado ainda. Importe em Administração → Importações → Saldo de equipamentos por cliente.'),
+    h('div',{style:{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(170px,1fr))',gap:12,marginBottom:14}},
+      cartoes.map(([id,rot,v])=>h('button',{key:id,className:'card',onClick:()=>setFiltro(id),
+        style:{textAlign:'left',cursor:'pointer',padding:14,borderColor:filtro===id?'var(--accent)':undefined}},
+        h('div',{className:'page-sub'},rot),h('div',{style:{fontSize:26,fontWeight:700}},v)))),
+    h('div',{className:'card',style:{marginBottom:14}},h(Input,{'aria-label':'Buscar no inventário',placeholder:'Buscar por código, nome ou cidade',value:busca,onChange:e=>setBusca(e.target.value)})),
+    lista.length===0?h(Empty,{icon:'▣',texto:todos.length?'Nenhum cliente neste filtro.':'Sem dados: importe o saldo ou registre uma contagem.'}):
+      h('div',{className:'card'},tabela(['Cliente','Cidade','Saldo importado','Contado','Diferença','Situação','Última contagem'],
+        lista.slice(0,500).map(c=>h('tr',{key:c.id,style:{cursor:'pointer'},onClick:()=>abrir(c)},
+          h('td',null,gpNomeCliente(c)),h('td',null,[c.cidade,c.estado].filter(Boolean).join('/')||'—'),
+          h('td',{className:'mono'},fmtNum(c.saldo)),h('td',{className:'mono'},c.contagem_id?fmtNum(c.contado):'—'),
+          h('td',{className:'mono'},c.contagem_id?fmtNum(Number(c.contado)-Number(c.saldo)):'—'),
+          h('td',null,h('span',{className:'badge '+GP_SITUACAO[c.situacao][1]},GP_SITUACAO[c.situacao][0])),
+          h('td',null,c.enviado_em?gpDataHora(c.enviado_em)+(c.contado_por?' · '+c.contado_por:''):'—')))),
+        lista.length>500&&h('div',{className:'page-sub',style:{marginTop:8}},'Mostrando 500 de '+lista.length+'. Use a busca ou exporte para ver todos.')),
+    detalhe&&h(Modal,{titulo:'Inventário do cliente',largo:true,sub:gpNomeCliente(d?d.cliente:detalhe.cliente),onClose:()=>setDetalhe(null),
+      acoes:h(React.Fragment,null,
+        d&&h('button',{className:'btn btn-success',onClick:()=>setContando(d.cliente)},'Nova contagem'),
+        h('button',{className:'btn btn-secondary',onClick:()=>setDetalhe(null)},'Fechar'))},
+      !d?h('p',null,'Carregando…'):h(React.Fragment,null,
+        h('div',{className:'section-title'},'Comparativo por equipamento'),
+        !d.contagem?h('div',{className:'page-sub',style:{marginBottom:10}},'Cliente ainda não contado. Abaixo, o saldo importado.')
+          :h('div',{className:'page-sub',style:{marginBottom:6}},'Última contagem em '+gpDataHora(d.contagem.enviado_em)+(d.contagem.por?' por '+d.contagem.por:'')+(d.contagem.visita_id?' · na visita técnica':' · avulsa')+(d.contagem.sem_equipamentos?' · cliente SEM equipamentos':'')+(d.contagem.observacao?' · Obs.: '+d.contagem.observacao:'')),
+        (d.comparativo||[]).length?tabela(['Equipamento','Saldo importado','Contado','Diferença'],d.comparativo.map((x,i)=>h('tr',{key:i},
+          h('td',null,x.produto),h('td',{className:'mono'},fmtNum(x.saldo)),h('td',{className:'mono'},d.contagem?fmtNum(x.contado):'—'),
+          h('td',{className:'mono',style:{fontWeight:700,color:d.contagem&&Number(x.diferenca)!==0?'var(--danger)':undefined}},d.contagem?(Number(x.diferenca)>0?'+':'')+fmtNum(x.diferenca):'—')))):h('div',{className:'page-sub'},'Sem saldo e sem itens contados.'),
+        (d.patrimonios||[]).length>0&&h(React.Fragment,null,
+          h('div',{className:'section-title',style:{marginTop:14}},'Patrimônios'),
+          tabela(['Patrimônio','Equipamento','Situação'],d.patrimonios.map((x,i)=>h('tr',{key:i},
+            h('td',{className:'mono'},x.patrimonio),h('td',null,x.produto),
+            h('td',null,!d.contagem?h('span',{className:'badge badge-gray'},'No saldo')
+              :h('span',{className:'badge '+(x.situacao==='confere'?'badge-green':'badge-red')},x.situacao==='confere'?'Confere':x.situacao==='faltando'?'No saldo, não encontrado':'Encontrado, fora do saldo')))))),
+        d.contagem&&(d.contagem.itens||[]).length>0&&h(React.Fragment,null,
+          h('div',{className:'section-title',style:{marginTop:14}},'Itens da última contagem'),
+          tabela(['Equipamento','Patrimônio','Qtde','Observação','Foto'],d.contagem.itens.map(it=>h('tr',{key:it.id},
+            h('td',null,it.descricao),h('td',{className:'mono'},it.patrimonio||(it.sem_plaqueta?'Sem plaqueta':'—')),h('td',{className:'mono'},fmtNum(it.quantidade)),
+            h('td',null,it.observacao||'—'),
+            h('td',null,it.tem_foto?h('button',{className:'btn btn-secondary btn-sm',onClick:()=>verFoto(it)},'Ver foto'):'—'))))),
+        (d.historico||[]).length>1&&h('div',{className:'page-sub',style:{marginTop:12}},'Contagens anteriores: '+d.historico.slice(1).map(x=>gpDataHora(x.enviado_em)+' ('+fmtNum(x.unidades)+' un.'+(x.por?', '+x.por:'')+')').join(' · ')))),
+    foto&&h(Modal,{titulo:'Foto do equipamento',sub:foto.titulo,largo:true,onClose:()=>setFoto(null),acoes:h('button',{className:'btn btn-secondary',onClick:()=>setFoto(null)},'Fechar')},
+      foto.dados?h('img',{src:foto.dados,alt:foto.titulo,style:{maxWidth:'100%',borderRadius:8}}):h('p',null,'Carregando foto…')),
+    contando&&h(ModalContagemEquipamentos,{cliente:contando,visitaId:null,onClose:()=>setContando(null),onEnviada:()=>{carregar();abrir(contando);}}));
+}
+
+// Importação do saldo possível de equipamentos por cliente (base comparativa do inventário).
+function ImportadorSaldoPatrimonial(){
+  const toast=useToast();
+  const [linhas,setLinhas]=useState(null);
+  const [arquivo,setArquivo]=useState('');
+  const [previa,setPrevia]=useState(null);
+  const [ocupado,setOcupado]=useState(false);
+  const [erro,setErro]=useState('');
+  const COLUNAS=['codigo_cliente','cnpj_cliente','codigo_produto','nome_produto','patrimonio','quantidade'];
+  const chave=v=>String(v||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/[^a-z0-9]+/g,'_').replace(/^_|_$/g,'');
+  async function preparar(file){
+    setLinhas(null);setPrevia(null);setErro('');setArquivo(file?file.name:'');
+    if(!file)return;
+    setOcupado(true);
+    try{
+      const parsed=parseArquivo(await lerArquivo(file),file.name);
+      if(!parsed)throw Error('Arquivo vazio ou formato não reconhecido.');
+      const rows=(parsed.rows||[]).map(r=>{const o={};Object.keys(r).forEach(k=>{o[chave(k)]=String(r[k]==null?'':r[k]).trim();});return o;});
+      const cab=rows.length?Object.keys(rows[0]):(parsed.headers||[]).map(chave);
+      const tem=(...ks)=>ks.some(k=>cab.includes(k));
+      const faltam=[!tem('codigo_cliente','codigo_totvs')&&'codigo_cliente',!tem('codigo_produto')&&'codigo_produto',!tem('nome_produto')&&'nome_produto'].filter(Boolean);
+      if(faltam.length)throw Error('Colunas ausentes: '+faltam.join(', ')+'. Use o modelo.');
+      const ls=rows.filter(r=>Object.keys(r).some(k=>r[k])).map(r=>({codigo_cliente:r.codigo_cliente||r.codigo_totvs||'',cnpj:r.cnpj_cliente||r.cnpj_cpf||r.cnpj||'',
+        produto_codigo:r.codigo_produto||'',produto_nome:r.nome_produto||'',patrimonio:r.patrimonio||'',quantidade:r.quantidade||''}));
+      if(!ls.length)throw Error('Nenhuma linha preenchida no arquivo.');
+      if(ls.length>20000)throw Error('Importe no máximo 20.000 linhas por arquivo.');
+      if(ls.some(l=>/\dE\+\d/i.test(l.cnpj)||/\dE\+\d/i.test(l.patrimonio)))throw Error('CNPJ ou patrimônio veio em notação científica (ex.: 1,23E+13). Formate essas colunas como Texto no Excel e salve de novo.');
+      const {data,error}=await sb.rpc('gp_importar_saldo',{p_arquivo:file.name,p_linhas:ls,p_gravar:false});
+      if(error)throw error;
+      setLinhas(ls);setPrevia(data);
+    }catch(e){setErro(e.message||String(e));}
+    finally{setOcupado(false);}
+  }
+  async function gravar(){
+    if(!linhas||!previa||ocupado)return;
+    if(!confirm('Importar '+previa.validas+' linha(s) de '+previa.clientes+' cliente(s)?'+(previa.clientes_ja_com_saldo?'\n\nO saldo atual de '+previa.clientes_ja_com_saldo+' cliente(s) que estão neste arquivo será substituído. Os demais clientes não mudam.':'')))return;
+    setOcupado(true);
+    const {data,error}=await sb.rpc('gp_importar_saldo',{p_arquivo:arquivo,p_linhas:linhas,p_gravar:true});
+    setOcupado(false);
+    if(error)return toast('Saldo não importado: '+error.message,'error');
+    toast('Saldo importado: '+data.validas+' linha(s), '+data.clientes+' cliente(s).','success');
+    setPrevia({...data,concluido:true});setLinhas(null);
+  }
+  return h('div',{className:'card',style:{marginBottom:16}},
+    h('h3',null,'Saldo de equipamentos por cliente (Gestão Patrimonial)'),
+    h('p',null,'Base comparativa do inventário: o que deveria estar em cada cliente. Uma linha por equipamento com patrimônio; para itens sem patrimônio (assadeira, esteira), informe a quantidade. O saldo dos clientes presentes no arquivo é substituído; os demais não mudam.'),
+    h('div',{style:{display:'flex',gap:10,flexWrap:'wrap',alignItems:'center',marginBottom:10}},
+      h('button',{className:'btn btn-secondary btn-sm',onClick:()=>downloadXlsx('modelo_saldo_equipamentos',COLUNAS,[['000123','12.345.678/0001-90','EQ0001','FORNO GAS 5 ESTEIRAS','12345',''],['000123','12.345.678/0001-90','EQ0050','ASSADEIRA','','20']])},'↓ Baixar modelo'),
+      h('input',{type:'file',accept:'.xlsx,.xls,.csv','aria-label':'Arquivo de saldo de equipamentos',disabled:ocupado,onChange:e=>{const f=e.target.files&&e.target.files[0];e.target.value='';preparar(f);}}),
+      ocupado&&h('span',{className:'page-sub'},'Processando…')),
+    erro&&h('div',{className:'page-sub',style:{color:'var(--danger)',marginBottom:8}},erro),
+    previa&&h('div',null,
+      h('div',{style:{fontSize:13,marginBottom:8}},h('b',null,previa.concluido?'Importado: ':'Conferência de '+arquivo+': '),
+        previa.validas+' de '+previa.linhas+' linha(s) válidas · '+previa.clientes+' cliente(s) · '+fmtNum(previa.unidades)+' unidade(s) · '+previa.com_patrimonio+' com patrimônio · '+previa.produtos+' tipo(s) de equipamento'),
+      previa.patrimonios_repetidos>0&&h('div',{className:'page-sub',style:{color:'var(--danger)',marginBottom:6}},'Atenção: '+previa.patrimonios_repetidos+' patrimônio(s) aparecem em mais de uma linha do arquivo. Eles serão importados assim mesmo.'),
+      previa.total_erros>0&&h('div',{style:{marginBottom:8}},
+        h('div',{className:'page-sub',style:{color:'var(--danger)',marginBottom:4}},previa.total_erros+(previa.concluido?' linha(s) NÃO foram importadas':' linha(s) NÃO serão importadas')+(previa.total_erros>previa.erros.length?' (mostrando as primeiras '+previa.erros.length+')':'')+':'),
+        h('div',{className:'table-wrap',style:{maxHeight:220,overflow:'auto'}},h('table',null,
+          h('thead',null,h('tr',null,['Linha','Cliente','CNPJ','Produto','Motivo'].map(x=>h('th',{key:x},x)))),
+          h('tbody',null,previa.erros.map((x,i)=>h('tr',{key:i},h('td',null,x.linha),h('td',null,x.codigo_cliente||'—'),h('td',null,x.cnpj||'—'),h('td',null,x.produto||'—'),h('td',null,x.motivo))))))),
+      !previa.concluido&&h('button',{className:'btn btn-primary',disabled:ocupado||!previa.validas,onClick:gravar},ocupado?'Importando…':'Importar '+previa.validas+' linha(s)')));
+}
+
 function PaginaImportacao({ profile }) {
   const toast = useToast();
   const [aba, setAba] = useState('produtos');
@@ -16277,6 +16621,7 @@ function PaginaImportacao({ profile }) {
 
   return h('div', null,
     profile.papel==='admin'&&h(ImportadorFaturamentoVisita),
+    profile.papel==='admin'&&h(ImportadorSaldoPatrimonial),
     h('div',{className:'card',style:{marginBottom:16}},
       h('h3',null,'Importação de endereços dos clientes'),
       h('p',null,'Atualiza clientes existentes pelo código TOTVS. Latitude e longitude podem ser importadas para completar o cadastro e exibir o cliente no mapa.'),
@@ -16437,7 +16782,9 @@ function App() {
     const modulosLiberados=perfil.papel==='motorista_manutencao'?['motorista_manutencao']:
       [...new Set([...base,...obrigatorios])].filter(m=>m!=='motorista_manutencao'||perfil.papel==='admin')
         // A hierarquia técnica é separada da comercial: o Coordenador Comercial não acessa a Visita Técnica.
-        .filter(m=>m!=='visita_tecnica'||perfil.papel!=='coordenador');
+        .filter(m=>m!=='visita_tecnica'||perfil.papel!=='coordenador')
+        // Gestão Patrimonial em fase de testes: somente o Administrador, mesmo que o módulo seja liberado no cadastro.
+        .filter(m=>m!=='gestao_patrimonial'||perfil.papel==='admin');
     setModulosUsuario(modulosLiberados);
     setProfile(perfil);setVisao(perfil.papel);setModulo(null);
     setPagina(perfil.exigir_troca_senha?'perfil':'modulos');
@@ -16567,6 +16914,8 @@ function App() {
   else if (paginaAtual === 'visitas_tecnicas_vendas') conteudo = h(PaginaVisitasTecnicasVendas,{profile,visao});
   else if (paginaAtual === 'clientes_visita_tecnica') conteudo = h(ClientesVisitaTecnica,{profile,visao});
   else if (paginaAtual === 'relatorios_visitas') conteudo = h(PaginaRelatoriosVisitas,{profile,visao});
+  else if (paginaAtual === 'gp_inventario') conteudo = gpLiberado(visao,profile.papel)?h(PaginaGestaoPatrimonial,{profile}):null;
+  else if (paginaAtual === 'gp_contagem') conteudo = gpLiberado(visao,profile.papel)?h(PaginaContagemEquipamentos,{profile}):null;
   else if (paginaAtual === 'relatorios_admin') conteudo = h(PaginaRelatoriosAdmin,{profile});
   else if (paginaAtual === 'relatorios_adm_vendas') conteudo = h(PaginaRelatoriosAdmVendas,{profile,onAbrir:setPagina});
   else if (paginaAtual === 'relatorio_bonificacoes') conteudo = h(PaginaRelatoriosAdmVendas,{profile,relatorio:'bonificacoes'});
