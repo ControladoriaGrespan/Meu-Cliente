@@ -13491,16 +13491,19 @@ function PaginaLogisticaFichas({profile}){
   const [fila,setFila]=useState([]),[rotas,setRotas]=useState([]),[vinculos,setVinculos]=useState([]),[fichas,setFichas]=useState({});
   const [escolhas,setEscolhas]=useState({}),[carregando,setCarregando]=useState(true),[salvando,setSalvando]=useState(null);
   // Fila: 'sem' = sem rota planejada; 'com' = rota já salva pela Logística.
-  const [aba,setAba]=useState('sem'),[busca,setBusca]=useState(''),[rotasCliente,setRotasCliente]=useState({}),[codigos,setCodigos]=useState({});
+  const [aba,setAba]=useState('sem'),[busca,setBusca]=useState(''),[rotasCliente,setRotasCliente]=useState({}),[codigos,setCodigos]=useState({}),[situacoes,setSituacoes]=useState({});
   async function carregar(){
     setCarregando(true);
-    const [a,b,c,d,e]=await Promise.all([
+    const [a,b,c,d,e,g]=await Promise.all([
       sb.from('logistica_fichas').select('*').order('criado_em',{ascending:false}).limit(500),
       sb.from('rotas').select('id,nome,dia_semana,ativo').eq('ativo',true).order('nome'),
       sb.from('cliente_rotas').select('id,cliente_id,rota_id'),
       sb.rpc('mc_logistica_rotas_clientes'),
-      sb.rpc('mc_logistica_codigos_fichas')
+      sb.rpc('mc_logistica_codigos_fichas'),
+      sb.rpc('mc_logistica_situacoes_fichas')
     ]);
+    // Situação da ficha: em aprovação fica na fila sem poder salvar; reprovada ou cancelada sai da fila.
+    setSituacoes(g.error?{}:Object.fromEntries((g.data||[]).map(i=>[i.ficha_id,i.situacao])));
     // Código da ficha (FIC-...); sem ele, a coluna mostra o início do identificador interno.
     setCodigos(e.error?{}:Object.fromEntries((e.data||[]).filter(i=>i.codigo).map(i=>[i.ficha_id,i.codigo])));
     // Cliente de cada ficha e as rotas que ele já tem no cadastro (as mesmas do Adm de Vendas).
@@ -13541,7 +13544,9 @@ function PaginaLogisticaFichas({profile}){
     const ids=[...rotasItem(item)];ids[indice]=id;
     setEscolhas(p=>({...p,[item.id]:{qtd:qtdItem(item),ids}}));
   }
+  const situacaoItem=item=>situacoes[item.ficha_id]||'aprovada';
   async function vincular(item){
+    if(situacaoItem(item)!=='aprovada')return toast('A ficha ainda está em aprovação. A rota só pode ser salva depois da aprovação da Diretoria.','error');
     // O planejamento da ficha aprovada não depende do cadastro definitivo no ERP.
     // O vínculo em cliente_rotas será feito quando cliente_id estiver disponível.
     const qtd=qtdItem(item),ids=rotasItem(item).slice(0,qtd);
@@ -13577,19 +13582,22 @@ function PaginaLogisticaFichas({profile}){
   const comRota=item=>item.status==='vinculado';
   const termo=busca.trim().toLowerCase();
   const cidadeItem=item=>{const f=fichas[item.ficha_id]||{};return f.cidade?String(f.cidade).toUpperCase()+(f.estado?'/'+String(f.estado).toUpperCase():''):'—';};
-  const nSem=fila.filter(i=>!comRota(i)).length,nCom=fila.length-nSem;
-  const visiveis=fila.filter(item=>(aba==='com')===comRota(item)&&(!termo||[item.razao_social,cidadeItem(item),item.ficha_id,codigos[item.ficha_id]].some(v=>String(v||'').toLowerCase().includes(termo))));
+  // Ficha reprovada ou cancelada não precisa de rota: sai da fila da Logística.
+  const naFila=fila.filter(i=>i.status!=='cancelado'&&!['reprovada','cancelada'].includes(situacaoItem(i)));
+  const nSem=naFila.filter(i=>!comRota(i)).length,nCom=naFila.length-nSem;
+  const visiveis=naFila.filter(item=>(aba==='com')===comRota(item)&&(!termo||[item.razao_social,cidadeItem(item),item.ficha_id,codigos[item.ficha_id]].some(v=>String(v||'').toLowerCase().includes(termo))));
   const linhas=visiveis.map(item=>{
     const qtd=qtdItem(item);
     const ids=rotasItem(item).slice(0,qtd);
     const calculado=calcularKg(item);
     const totalKg=calculado.semanal;
     const selecionadas=ids.map(id=>rotas.find(r=>r.id===id)).filter(Boolean);
+    const emAprovacao=situacaoItem(item)!=='aprovada';
     const seletores=[];
     for(let i=0;i<qtd;i++){
       const opcoes=[h('option',{key:'empty',value:''},'Selecione a rota '+(i+1))];
       rotas.forEach(r=>opcoes.push(h('option',{key:r.id,value:r.id},r.nome+' — '+nomeDiaRota(r.dia_semana))));
-      seletores.push(h('select',{key:i,className:'form-input',value:ids[i]||'',
+      seletores.push(h('select',{key:i,className:'form-input',value:ids[i]||'',disabled:emAprovacao,
         onChange:e=>atualizarRota(item,i,e.target.value)},...opcoes));
     }
     const previsoes=Array.from({length:qtd},(_,i)=>h('div',{key:i},
@@ -13599,16 +13607,17 @@ function PaginaLogisticaFichas({profile}){
       h('td',null,item.razao_social||'—'),
       h('td',null,cidadeItem(item)),
       h('td',null,item.decisao_primeira_etapa),
-      h('td',null,item.status==='pendente'?'Aguardando planejamento':item.status==='vinculado'?'Rotas planejadas':item.status,
-        !comRota(item)&&!escolhas[item.id]&&(rotasCliente[item.ficha_id]?.rotas||[]).length>0&&h('div',{style:{fontSize:11,color:'var(--text-muted)',whiteSpace:'normal'}},'Rota já cadastrada no cliente: confira e salve.')),
+      h('td',null,emAprovacao?h('span',{className:'badge badge-yellow'},'Em aprovação'):item.status==='pendente'?'Aguardando planejamento':item.status==='vinculado'?'Rotas planejadas':item.status,
+        emAprovacao&&h('div',{style:{fontSize:11,color:'var(--text-muted)',whiteSpace:'normal'}},'A rota é liberada quando a Diretoria aprovar.'),
+        !emAprovacao&&!comRota(item)&&!escolhas[item.id]&&(rotasCliente[item.ficha_id]?.rotas||[]).length>0&&h('div',{style:{fontSize:11,color:'var(--text-muted)',whiteSpace:'normal'}},'Rota já cadastrada no cliente: confira e salve.')),
       h('td',null,h('input',{className:'form-input',type:'number',min:1,max:7,step:1,
-        style:{width:80},value:qtd,onChange:e=>atualizarQtd(item,e.target.value)})),
+        style:{width:80},value:qtd,disabled:emAprovacao,onChange:e=>atualizarQtd(item,e.target.value)})),
       h('td',null,h('div',{style:{display:'grid',gap:6,minWidth:220}},...seletores)),
       h('td',null,mensalItem(item)===null?'Ficha indisponível':mensalItem(item).toLocaleString('pt-BR',{minimumFractionDigits:2,maximumFractionDigits:2})+' Kg'),
       h('td',null,h('div',{style:{display:'grid',gap:6,minWidth:170}},...previsoes)),
       h('td',null,h('strong',null,totalKg.toLocaleString('pt-BR',{minimumFractionDigits:2,maximumFractionDigits:2})+' Kg'),h('div',null,qtd+' entrega(s)/semana')),
       h('td',null,h('button',{className:'btn btn-primary btn-sm',
-        disabled:salvando===item.id,onClick:()=>vincular(item)},
+        disabled:emAprovacao||salvando===item.id,title:emAprovacao?'Disponível depois da aprovação da Diretoria':undefined,onClick:()=>vincular(item)},
         salvando===item.id?'Salvando...':'Salvar rotas'))
     );
   });
@@ -13619,12 +13628,12 @@ function PaginaLogisticaFichas({profile}){
     h('table',{className:'table'},cabecalho,h('tbody',null,...linhas)));
   const botaoAba=(id,rotulo,n)=>h('button',{key:id,type:'button',className:'btn btn-sm '+(aba===id?'btn-primary':'btn-secondary'),'aria-pressed':aba===id,onClick:()=>setAba(id)},rotulo+' ('+n+')');
   const conteudo=carregando?h(Carregando, null):
-    fila.length===0?h('p',null,'Nenhuma ficha recebida pela Logística.'):
+    naFila.length===0?h('p',null,'Nenhuma ficha na fila da Logística.'):
     visiveis.length===0?h('p',{style:{marginTop:12}},termo?'Nenhuma ficha encontrada para a busca.':aba==='sem'?'Nenhuma ficha sem rota. A fila está em dia.':'Nenhuma ficha com rota planejada.'):tabela;
   return h('div',null,
     h('div',{className:'page-head'},
       h('div',null,h('h2',null,'Logística — Fichas e Rotas'),
-        h('div',{className:'page-sub'},'Previsão mensal calculada da ficha comercial (pães/dia × 0,080 Kg × 26 dias); distribuição automática por rota semanal. A rota salva aqui vale também para o Adm de Vendas.'))),
+        h('div',{className:'page-sub'},'Previsão mensal calculada da ficha comercial (pães/dia × 0,080 Kg × 26 dias); distribuição automática por rota semanal. A rota salva aqui vale também para o Adm de Vendas. Ficha em aprovação só recebe rota depois da decisão da Diretoria; reprovada ou cancelada sai da fila.'))),
     h('div',{className:'card'},
       h('div',{style:{display:'flex',gap:8,flexWrap:'wrap',alignItems:'center',marginBottom:10}},
         botaoAba('sem','Sem Rota',nSem),botaoAba('com','Com Rota',nCom),
