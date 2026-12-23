@@ -13491,15 +13491,18 @@ function PaginaLogisticaFichas({profile}){
   const [fila,setFila]=useState([]),[rotas,setRotas]=useState([]),[vinculos,setVinculos]=useState([]),[fichas,setFichas]=useState({});
   const [escolhas,setEscolhas]=useState({}),[carregando,setCarregando]=useState(true),[salvando,setSalvando]=useState(null);
   // Fila: 'sem' = sem rota planejada; 'com' = rota já salva pela Logística.
-  const [aba,setAba]=useState('sem'),[busca,setBusca]=useState(''),[rotasCliente,setRotasCliente]=useState({});
+  const [aba,setAba]=useState('sem'),[busca,setBusca]=useState(''),[rotasCliente,setRotasCliente]=useState({}),[codigos,setCodigos]=useState({});
   async function carregar(){
     setCarregando(true);
-    const [a,b,c,d]=await Promise.all([
+    const [a,b,c,d,e]=await Promise.all([
       sb.from('logistica_fichas').select('*').order('criado_em',{ascending:false}).limit(500),
       sb.from('rotas').select('id,nome,dia_semana,ativo').eq('ativo',true).order('nome'),
       sb.from('cliente_rotas').select('id,cliente_id,rota_id'),
-      sb.rpc('mc_logistica_rotas_clientes')
+      sb.rpc('mc_logistica_rotas_clientes'),
+      sb.rpc('mc_logistica_codigos_fichas')
     ]);
+    // Código da ficha (FIC-...); sem ele, a coluna mostra o início do identificador interno.
+    setCodigos(e.error?{}:Object.fromEntries((e.data||[]).filter(i=>i.codigo).map(i=>[i.ficha_id,i.codigo])));
     // Cliente de cada ficha e as rotas que ele já tem no cadastro (as mesmas do Adm de Vendas).
     setRotasCliente(d.error?{}:Object.fromEntries((d.data||[]).map(i=>[i.ficha_id,i])));
     if(a.error)toast('Logística: '+a.error.message,'error');
@@ -13575,7 +13578,7 @@ function PaginaLogisticaFichas({profile}){
   const termo=busca.trim().toLowerCase();
   const cidadeItem=item=>{const f=fichas[item.ficha_id]||{};return f.cidade?String(f.cidade).toUpperCase()+(f.estado?'/'+String(f.estado).toUpperCase():''):'—';};
   const nSem=fila.filter(i=>!comRota(i)).length,nCom=fila.length-nSem;
-  const visiveis=fila.filter(item=>(aba==='com')===comRota(item)&&(!termo||[item.razao_social,cidadeItem(item),item.ficha_id].some(v=>String(v||'').toLowerCase().includes(termo))));
+  const visiveis=fila.filter(item=>(aba==='com')===comRota(item)&&(!termo||[item.razao_social,cidadeItem(item),item.ficha_id,codigos[item.ficha_id]].some(v=>String(v||'').toLowerCase().includes(termo))));
   const linhas=visiveis.map(item=>{
     const qtd=qtdItem(item);
     const ids=rotasItem(item).slice(0,qtd);
@@ -13592,7 +13595,7 @@ function PaginaLogisticaFichas({profile}){
     const previsoes=Array.from({length:qtd},(_,i)=>h('div',{key:i},
       ids[i]?(calculado.porRota[i].toLocaleString('pt-BR',{minimumFractionDigits:2,maximumFractionDigits:2})+' Kg'):'Selecione a rota'));
     return h('tr',{key:item.id},
-      h('td',null,(item.ficha_id||'').slice(0,8)),
+      h('td',{style:{whiteSpace:'nowrap'}},codigos[item.ficha_id]||(item.ficha_id||'').slice(0,8)),
       h('td',null,item.razao_social||'—'),
       h('td',null,cidadeItem(item)),
       h('td',null,item.decisao_primeira_etapa),
@@ -13625,7 +13628,7 @@ function PaginaLogisticaFichas({profile}){
     h('div',{className:'card'},
       h('div',{style:{display:'flex',gap:8,flexWrap:'wrap',alignItems:'center',marginBottom:10}},
         botaoAba('sem','Sem Rota',nSem),botaoAba('com','Com Rota',nCom),
-        h('input',{className:'form-input',style:{flex:'1 1 220px',maxWidth:340},placeholder:'Buscar cliente ou cidade',value:busca,onChange:e=>setBusca(e.target.value)}),
+        h('input',{className:'form-input',style:{flex:'1 1 220px',maxWidth:340},placeholder:'Buscar cliente, cidade ou ficha',value:busca,onChange:e=>setBusca(e.target.value)}),
         h('button',{className:'btn btn-secondary btn-sm',style:{marginLeft:'auto'},onClick:carregar},'Atualizar')),
       conteudo)
   );
