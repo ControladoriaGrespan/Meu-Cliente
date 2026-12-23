@@ -13490,13 +13490,18 @@ function PaginaLogisticaFichas({profile}){
   const toast=useToast();
   const [fila,setFila]=useState([]),[rotas,setRotas]=useState([]),[vinculos,setVinculos]=useState([]),[fichas,setFichas]=useState({});
   const [escolhas,setEscolhas]=useState({}),[carregando,setCarregando]=useState(true),[salvando,setSalvando]=useState(null);
+  // Fila: 'sem' = sem rota planejada; 'com' = rota já salva pela Logística.
+  const [aba,setAba]=useState('sem'),[busca,setBusca]=useState(''),[rotasCliente,setRotasCliente]=useState({});
   async function carregar(){
     setCarregando(true);
-    const [a,b,c]=await Promise.all([
+    const [a,b,c,d]=await Promise.all([
       sb.from('logistica_fichas').select('*').order('criado_em',{ascending:false}).limit(500),
       sb.from('rotas').select('id,nome,dia_semana,ativo').eq('ativo',true).order('nome'),
-      sb.from('cliente_rotas').select('id,cliente_id,rota_id')
+      sb.from('cliente_rotas').select('id,cliente_id,rota_id'),
+      sb.rpc('mc_logistica_rotas_clientes')
     ]);
+    // Cliente de cada ficha e as rotas que ele já tem no cadastro (as mesmas do Adm de Vendas).
+    setRotasCliente(d.error?{}:Object.fromEntries((d.data||[]).map(i=>[i.ficha_id,i])));
     if(a.error)toast('Logística: '+a.error.message,'error');
     if(b.error)toast('Rotas: '+b.error.message,'error');
     if(c.error)toast('Vínculos: '+c.error.message,'error');
@@ -13516,7 +13521,8 @@ function PaginaLogisticaFichas({profile}){
     const escolha=escolhas[item.id];
     if(escolha)return escolha.ids;
     const salvas=Array.isArray(item.rotas_ids)?item.rotas_ids:[];
-    const existentes=vinculos.filter(v=>v.cliente_id===item.cliente_id).map(v=>v.rota_id);
+    const doCadastro=(rotasCliente[item.ficha_id]?.rotas||[]).filter(id=>rotas.some(r=>r.id===id));
+    const existentes=doCadastro.length?doCadastro:vinculos.filter(v=>v.cliente_id===item.cliente_id).map(v=>v.rota_id);
     return [...new Set(salvas.length?salvas:existentes.length?existentes:item.rota_id?[item.rota_id]:[])];
   }
   function qtdItem(item){
@@ -13562,10 +13568,15 @@ function PaginaLogisticaFichas({profile}){
     const remover=existentes.filter(v=>!ids.includes(v.rota_id));
     for(const v of remover){const x=await sb.from('cliente_rotas').delete().eq('id',v.id);if(x.error)toast('Não foi possível remover rota anterior: '+x.error.message,'error');}
     setSalvando(null);
-    toast('Planejamento salvo: '+qtd+' entregas e '+(centavos/100).toFixed(2)+' Kg/semana.'+(item.cliente_id?'':' Vínculo ao cadastro definitivo será necessário quando o cliente for cadastrado.'),'success');
+    toast('Planejamento salvo: '+qtd+' entregas e '+(centavos/100).toFixed(2)+' Kg/semana.'+(item.cliente_id||rotasCliente[item.ficha_id]?' A rota já vale também para o Adm de Vendas.':' A rota passa a valer para o Adm de Vendas quando o cliente for ligado à ficha.'),'success');
     await carregar();
   }
-  const linhas=fila.map(item=>{
+  const comRota=item=>item.status==='vinculado';
+  const termo=busca.trim().toLowerCase();
+  const cidadeItem=item=>{const f=fichas[item.ficha_id]||{};return f.cidade?String(f.cidade).toUpperCase()+(f.estado?'/'+String(f.estado).toUpperCase():''):'—';};
+  const nSem=fila.filter(i=>!comRota(i)).length,nCom=fila.length-nSem;
+  const visiveis=fila.filter(item=>(aba==='com')===comRota(item)&&(!termo||[item.razao_social,cidadeItem(item),item.ficha_id].some(v=>String(v||'').toLowerCase().includes(termo))));
+  const linhas=visiveis.map(item=>{
     const qtd=qtdItem(item);
     const ids=rotasItem(item).slice(0,qtd);
     const calculado=calcularKg(item);
@@ -13583,9 +13594,10 @@ function PaginaLogisticaFichas({profile}){
     return h('tr',{key:item.id},
       h('td',null,(item.ficha_id||'').slice(0,8)),
       h('td',null,item.razao_social||'—'),
-      h('td',null,(()=>{const f=fichas[item.ficha_id]||{};return f.cidade?String(f.cidade).toUpperCase()+(f.estado?'/'+String(f.estado).toUpperCase():''):'—';})()),
+      h('td',null,cidadeItem(item)),
       h('td',null,item.decisao_primeira_etapa),
-      h('td',null,item.status==='pendente'?'Aguardando planejamento':item.status==='vinculado'?'Rotas planejadas':item.status),
+      h('td',null,item.status==='pendente'?'Aguardando planejamento':item.status==='vinculado'?'Rotas planejadas':item.status,
+        !comRota(item)&&!escolhas[item.id]&&(rotasCliente[item.ficha_id]?.rotas||[]).length>0&&h('div',{style:{fontSize:11,color:'var(--text-muted)',whiteSpace:'normal'}},'Rota já cadastrada no cliente: confira e salve.')),
       h('td',null,h('input',{className:'form-input',type:'number',min:1,max:7,step:1,
         style:{width:80},value:qtd,onChange:e=>atualizarQtd(item,e.target.value)})),
       h('td',null,h('div',{style:{display:'grid',gap:6,minWidth:220}},...seletores)),
@@ -13602,14 +13614,19 @@ function PaginaLogisticaFichas({profile}){
       .map(t=>h('th',{key:t},t))));
   const tabela=h('div',{style:{overflowX:'auto'}},
     h('table',{className:'table'},cabecalho,h('tbody',null,...linhas)));
+  const botaoAba=(id,rotulo,n)=>h('button',{key:id,type:'button',className:'btn btn-sm '+(aba===id?'btn-primary':'btn-secondary'),'aria-pressed':aba===id,onClick:()=>setAba(id)},rotulo+' ('+n+')');
   const conteudo=carregando?h(Carregando, null):
-    fila.length===0?h('p',null,'Nenhuma ficha recebida pela Logística.'):tabela;
+    fila.length===0?h('p',null,'Nenhuma ficha recebida pela Logística.'):
+    visiveis.length===0?h('p',{style:{marginTop:12}},termo?'Nenhuma ficha encontrada para a busca.':aba==='sem'?'Nenhuma ficha sem rota. A fila está em dia.':'Nenhuma ficha com rota planejada.'):tabela;
   return h('div',null,
     h('div',{className:'page-head'},
       h('div',null,h('h2',null,'Logística — Fichas e Rotas'),
-        h('div',{className:'page-sub'},'Previsão mensal calculada da ficha comercial (pães/dia × 0,080 Kg × 26 dias); distribuição automática por rota semanal.'))),
+        h('div',{className:'page-sub'},'Previsão mensal calculada da ficha comercial (pães/dia × 0,080 Kg × 26 dias); distribuição automática por rota semanal. A rota salva aqui vale também para o Adm de Vendas.'))),
     h('div',{className:'card'},
-      h('button',{className:'btn btn-secondary btn-sm',onClick:carregar},'Atualizar'),
+      h('div',{style:{display:'flex',gap:8,flexWrap:'wrap',alignItems:'center',marginBottom:10}},
+        botaoAba('sem','Sem Rota',nSem),botaoAba('com','Com Rota',nCom),
+        h('input',{className:'form-input',style:{flex:'1 1 220px',maxWidth:340},placeholder:'Buscar cliente ou cidade',value:busca,onChange:e=>setBusca(e.target.value)}),
+        h('button',{className:'btn btn-secondary btn-sm',style:{marginLeft:'auto'},onClick:carregar},'Atualizar')),
       conteudo)
   );
 }
