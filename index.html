@@ -12379,6 +12379,8 @@ function PaginaVisitasTecnicas({ profile, visao }) {
         })
       : await sb.rpc(excecao?'vt_agendar_excecao':'vt_programar_periodo',parametros);
     let {error}=retorno;
+    // Semana já iniciada: a agenda segue aprovada e só a visita nova vai para aprovação.
+    const inclusaoPendente=!cancelada&&incluirNaAgenda&&Number(retorno.data?.aguardando_aprovacao||0)>0;
     // Mantém a operação antiga de Produção avulsa até a migração ser executada.
     // Recorrência e Treinamento dependem necessariamente das novas funções.
     if(error&&!incluirNaAgenda&&/Could not find the function|schema cache|does not exist/i.test(error.message||'')&&
@@ -12393,6 +12395,7 @@ function PaginaVisitasTecnicas({ profile, visao }) {
     setSalvando(false);
     if(error)return toast('Erro ao agendar: '+error.message,'error');
     if(cancelada)toast('Novo atendimento enviado para aprovação do Supervisor Técnico.','success');
+    else if(inclusaoPendente)toast('Visita incluída e enviada para aprovação do Supervisor Técnico. O restante da semana continua aprovado.','success');
     else toast('Visita(s) planejadas. Envie a agenda ao '+(supervisor||adminReal?'Coordenador Técnico':'Supervisor Técnico')+' para aprovação.','success');setForm(null);setBuscaCliente('');setClientes([]);setRepetirVisitas(false);carregar();
   }
   async function registrar(v,acao){
@@ -12569,6 +12572,9 @@ function PaginaVisitasTecnicas({ profile, visao }) {
     a.aprovado_em&&h('div',null,'Aprovada em '+dataHoraAgenda(a.aprovado_em)),
     a.status==='devolvida'&&a.atualizado_em&&h('div',null,'Devolvida para revisão em '+dataHoraAgenda(a.atualizado_em)));
   const substituicaoPendente=v=>v.status==='agendada'&&v.substitui_visita_id&&!v.substituicao_aprovada_em;
+  // Visita incluída em semana já iniciada: aponta para ela mesma (não há atendimento cancelado no lugar).
+  const inclusaoAvulsa=v=>!!v&&v.substitui_visita_id===v.id;
+  const rotuloPendente=v=>inclusaoAvulsa(v)?'Inclusão aguardando aprovação':'Substituição aguardando aprovação';
   function usarHorarioCancelado(v){
     setVisitaAberta(null);setEditandoVisita(null);setParticipantes([v.tecnico_id]);
     setBuscaCliente('');setClientes([]);setAlertaAgenda('');setTipoAtendimento(v.tipo_atendimento||'producao');
@@ -12823,14 +12829,15 @@ function PaginaVisitasTecnicas({ profile, visao }) {
       h('div',{style:{display:'flex',justifyContent:'flex-end',marginBottom:10,marginTop:10}},
         h('button',{className:'btn btn-secondary btn-sm',disabled:carregando,onClick:carregar},'Atualizar pendências')),
       h('p',{className:'page-sub'},adminReal?'Administrador · todos os atendimentos substitutos aguardando aprovação.'
-        :'Atendimentos que os Líderes Técnicos da sua equipe agendaram no lugar de um atendimento cancelado.'),
+        :'Atendimentos que os Líderes Técnicos da sua equipe agendaram no lugar de um cancelado ou incluíram em semana já iniciada.'),
       !minhasSubstituicoes.length&&h('p',{style:{fontSize:12,color:'var(--text-muted)'}},'Nenhuma alteração de agenda aguardando sua aprovação.'),
       ...minhasSubstituicoes.map(v=>h('div',{key:v.id,style:{padding:'12px 0',borderTop:'1px solid var(--border)'}},
         h('div',{style:{fontWeight:700}},nomeClienteFila(v.clientes)),
         h('div',{style:{fontSize:12,color:'var(--text-muted)',margin:'6px 0'}},
           h('div',null,v.data_visita.split('-').reverse().join('/')+' · '+intervaloAgendaVisita(v).rotulo+' · '+(v.tipo_atendimento==='treinamento'?'Treinamento':'Produção')),
           h('div',null,'Responsável: '+(usuariosPorId[v.tecnico_id]?.nome||'—')),
-          v.cliente_original&&h('div',null,'No lugar do atendimento cancelado de: '+nomeClienteFila(v.cliente_original)),
+          inclusaoAvulsa(v)?h('div',null,'Visita incluída na semana em andamento (o restante da agenda continua aprovado).')
+            :v.cliente_original&&h('div',null,'No lugar do atendimento cancelado de: '+nomeClienteFila(v.cliente_original)),
           v.objetivo&&h('div',null,'Objetivo: '+v.objetivo)),
         h('div',{style:{display:'flex',gap:8,flexWrap:'wrap'}},
           h('button',{className:'btn btn-secondary btn-sm',onClick:()=>abrirSubstituicaoNaAgenda(v)},'Ver agenda'),
@@ -12992,7 +12999,7 @@ function PaginaVisitasTecnicas({ profile, visao }) {
                 ausDia&&h('div',{'data-vt':'ausencia',style:{position:'absolute',top:0,left:0,right:0,bottom:0,background:'rgba(96,125,139,.16)',pointerEvents:'none',zIndex:0,display:'flex',justifyContent:'center',alignItems:'flex-start',paddingTop:8}},
                   h('span',{style:{background:paleta.ausencia.bg,color:paleta.ausencia.fg,fontWeight:700,fontSize:12,borderRadius:6,padding:'4px 10px',border:'1px solid rgba(0,0,0,.1)',textAlign:'center'}},rotuloAusencia(ausDia))),
                 blocos.filter(b=>b.fim>horaInicio&&b.inicio<horaFim).map((b,i)=>h('div',{key:b.visita?.id||i,title:b.visita?[b.titulo,b.fantasia,b.sub].filter(Boolean).join(' · '):undefined,onClick:b.visita?()=>setVisitaAberta(b.visita):undefined,role:b.visita?'button':undefined,tabIndex:b.visita?0:undefined,onKeyDown:b.visita?e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();setVisitaAberta(b.visita);}}:undefined,style:{position:'absolute',top:Math.max(0,(b.inicio-horaInicio)/30*alturaSlot),height:Math.max(26,(Math.min(horaFim,b.fim)-Math.max(horaInicio,b.inicio))/30*alturaSlot-3),left:b.colunas>1?'calc('+100*b.coluna/b.colunas+'% + 2px)':3,right:b.colunas>1?'calc('+100*(b.colunas-b.coluna-1)/b.colunas+'% + 2px)':3,background:paleta[b.tipo].bg,color:paleta[b.tipo].fg,borderRadius:6,padding:6,boxSizing:'border-box',overflow:'auto',fontSize:11,zIndex:b.visita?1:0,cursor:b.visita?'pointer':'default',border:'1px solid rgba(0,0,0,.08)'}},
-                  h('b',null,b.titulo),b.fantasia&&h('div',null,b.fantasia),h('div',null,b.sub),b.visita&&h('div',{style:{fontWeight:700}},substituicaoPendente(b.visita)?'Substituição aguardando aprovação':rotulosVisita(b.visita,b.tipo).map(estado=>nomes[estado]).join(' · ')),b.visita?.lider_acompanha&&h('div',null,'Líder acompanha'),
+                  h('b',null,b.titulo),b.fantasia&&h('div',null,b.fantasia),h('div',null,b.sub),b.visita&&h('div',{style:{fontWeight:700}},substituicaoPendente(b.visita)?rotuloPendente(b.visita):rotulosVisita(b.visita,b.tipo).map(estado=>nomes[estado]).join(' · ')),b.visita?.lider_acompanha&&h('div',null,'Líder acompanha'),
                   b.visita&&b.visita.checkin_em&&h('div',null,'Check-in: '+new Date(b.visita.checkin_em).toLocaleTimeString('pt-BR',{hour:'2-digit',minute:'2-digit'})),
                   b.visita&&h('div',{style:{fontSize:10,marginTop:7,opacity:.75}},'Clique para ver detalhes'))));
             })));
@@ -13042,7 +13049,7 @@ function PaginaVisitasTecnicas({ profile, visao }) {
         h('div',null,'Data: '+visitaAberta.data_visita+' · '+intervaloAgendaVisita(visitaAberta).rotulo),
         h('div',null,'Atendimento: '+(visitaAberta.tipo_atendimento==='treinamento'?'Treinamento':'Produção')),
         h('div',null,'Objetivo: '+(visitaAberta.objetivo||'—')),
-        h('div',null,'Status: '+(substituicaoPendente(visitaAberta)?'Substituição aguardando aprovação':rotulosVisita(visitaAberta).map(estado=>nomes[estado]).join(' · '))),
+        h('div',null,'Status: '+(substituicaoPendente(visitaAberta)?rotuloPendente(visitaAberta):rotulosVisita(visitaAberta).map(estado=>nomes[estado]).join(' · '))),
         substituicaoPendente(visitaAberta)&&podeRegistrarAdministrativo(visitaAberta)&&h('div',{style:{display:'flex',gap:8}},
           h('button',{className:'btn btn-primary',disabled:salvando,onClick:()=>decidirSubstituicao(visitaAberta,true)},'Aprovar substituição'),
           h('button',{className:'btn btn-secondary',disabled:salvando,onClick:()=>decidirSubstituicao(visitaAberta,false)},'Recusar substituição')),
